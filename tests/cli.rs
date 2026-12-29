@@ -501,9 +501,10 @@ fn example_plan() {
         let from = o.text.find(start).unwrap_or_else(|| panic!("{start} missing\n{}", o.text));
         o.text[from..].split("\n\n").next().unwrap().to_string()
     };
-    // renaming the resource is not a change for the role
-    assert!(section("aws_iam_role_policy.queue_worker").contains("No new access"), "{}", o.text);
-    assert!(!o.text.contains("aws_iam_role_policy_attachment.metrics"), "{}", o.text);
+    // renaming the resource opens nothing for the role, only the new policy does
+    let worker = section("aws_iam_policy.metrics, aws_iam_role_policy.queue_worker");
+    assert!(worker.contains("New access: 1 action "), "{}", o.text);
+    assert!(!o.text.contains("sqs:"), "{}", o.text);
     assert!(o.text.contains("attachment.audit: attaches arn:aws:iam::aws:policy/ReadOnlyAccess"));
     assert!(o.text.contains("s3:DeleteObject"));
 
@@ -645,4 +646,306 @@ fn a_removed_deny_only_counts_when_it_is_forbidden() {
     let other = r#"{"Effect":"Deny","Action":"sqs:DeleteQueue","Resource":"*"}"#;
     let o = diff_forbid("lift-rule2", &format!("{DENY},{other}"), DENY, "secrets");
     assert!(o.code == 0 && o.text.contains("nothing forbidden"), "{}", o.text);
+}
+
+/// A plan with one resource change per (address, change)
+fn plan_of(name: &str, changes: &[(&str, &str)], config: &str, more: &[&str]) -> Out {
+    let list: Vec<String> = changes
+        .iter()
+        .map(|(address, change)| {
+            let last = address.rsplit("module.").next().unwrap();
+            let kind = last.split('.').find(|p| p.contains('_')).unwrap();
+            format!(
+                r#"{{"address":"{address}","mode":"managed","type":"{kind}","change":{change}}}"#
+            )
+        })
+        .collect();
+    let p = dir(name).join("plan.json");
+    let text = format!(
+        r#"{{"resource_changes":[{}],"configuration":{{"root_module":{{"resources":[{config}]}}}}}}"#,
+        list.join(",")
+    );
+    std::fs::write(&p, text).unwrap();
+    run(&[&["plan", p.to_str().unwrap()], more].concat())
+}
+
+fn create(after: &str, unknown: &str) -> String {
+    format!(
+        r#"{{"actions":["create"],"before":null,"after":{{{after}}},"after_unknown":{{{unknown}}}}}"#
+    )
+}
+
+fn delete(before: &str) -> String {
+    format!(r#"{{"actions":["delete"],"before":{{{before}}},"after":null,"after_unknown":{{}}}}"#)
+}
+
+fn update(before: &str, after: &str) -> String {
+    format!(
+        r#"{{"actions":["update"],"before":{{{before}}},"after":{{{after}}},"after_unknown":{{}}}}"#
+    )
+}
+
+#[test]
+fn callers_in_other_partitions() {
+    let trust = |p: &str| {
+        format!(r#"{{"Effect":"Allow","Principal":{{"AWS":"{p}"}},"Action":"sts:AssumeRole"}}"#)
+    };
+    let one = trust("arn:aws-cn:iam::111111111111:root");
+    let two = format!("{one},{}", trust("arn:aws-cn:iam::999999999999:root"));
+    let o = diff("cn-trust", &one, &two);
+    assert!(o.code == 1 && o.text.contains("arn:aws-cn:iam::999999999999"), "{}", o.text);
+    let anyone = r#"{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole","Condition":{"ArnLike":{"aws:PrincipalArn":"arn:aws-cn:iam::*:role/*"}}}"#;
+    assert_eq!(diff_forbid("cn-public", &one, anyone, "public").code, 1);
+}
+
+#[test]
+fn attachments_known_only_after_apply() {
+    let all = doc(r#"{"Effect":"Allow","Action":"s3:*","Resource":"*"}"#);
+    let policy = format!(r#""name":"app","policy":"{all}""#);
+    let new_policy = create(&policy, r#""arn":true"#);
+    let refer = |attr: &str, kind: &str, refs: &str| {
+        format!(
+            r#"{{"mode":"managed","type":"{kind}","name":"x","expressions":{{"{attr}":{{"references":[{refs}]}}}}}}"#
+        )
+    };
+    let one = r#""aws_iam_policy.app.arn","aws_iam_policy.app""#;
+    let attach = "aws_iam_role_policy_attachment.x";
+    let to_role = create(r#""role":"other""#, r#""policy_arn":true"#);
+
+    // the content is in the plan: judged as part of the role, and only once
+    let config = refer("policy_arn", "aws_iam_role_policy_attachment", one);
+    let changes = [("aws_iam_policy.app", &*new_policy), (attach, &*to_role)];
+    let o = plan_of("att", &changes, &config, &[]);
+    assert!(o.code == 1 && o.text.contains("role other"), "{}", o.text);
+    assert_eq!(o.text.matches("New access").count(), 1, "{}", o.text);
+
+    // the policy resource was only renamed, but the role is new to it
+    let old = delete(&format!(r#"{policy},"arn":"arn:aws:iam::123456789012:policy/app""#));
+    let changes =
+        [("aws_iam_policy.old", &*old), ("aws_iam_policy.app", &*new_policy), (attach, &*to_role)];
+    let o = plan_of("att-renamed", &changes, &config, &[]);
+    assert!(o.code == 1 && o.text.contains("role other"), "{}", o.text);
+
+    // a list may hold more than the references show
+    let config = refer("managed_policy_arns", "aws_iam_role", one);
+    let role = create(r#""name":"r""#, r#""managed_policy_arns":true"#);
+    let changes = [("aws_iam_policy.app", &*new_policy), ("aws_iam_role.x", &*role)];
+    let o = plan_of("att-list", &changes, &config, &["--forbid", "escalation"]);
+    assert!(o.code == 2 && o.text.contains("managed_policy_arns is known only"), "{}", o.text);
+
+    // more than one source
+    let config = refer(
+        "policy_arn",
+        "aws_iam_role_policy_attachment",
+        &format!(r#"{one},"aws_iam_policy.b.arn","aws_iam_policy.b""#),
+    );
+    let changes = [("aws_iam_policy.app", &*new_policy), (attach, &*to_role)];
+    assert!(plan_of("att-two", &changes, &config, &[]).text.contains("check by hand"));
+
+    // the Deny that was attached before is lost
+    let guard = doc(DENY);
+    let arn = "arn:aws:iam::123456789012:policy/guard";
+    let same = format!(r#"{{"name":"guard","arn":"{arn}","policy":"{guard}"}}"#);
+    let same =
+        format!(r#"{{"actions":["no-op"],"before":{same},"after":{same},"after_unknown":{{}}}}"#);
+    let swap = format!(
+        r#"{{"actions":["delete","create"],"before":{{"role":"r","policy_arn":"{arn}"}},"after":{{"role":"r"}},"after_unknown":{{"policy_arn":true}}}}"#
+    );
+    let config = refer("policy_arn", "aws_iam_role_policy_attachment", one);
+    let quiet = create(
+        &format!(
+            r#""name":"app","policy":"{}""#,
+            doc(r#"{"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*"}"#)
+        ),
+        r#""arn":true"#,
+    );
+    let changes =
+        [("aws_iam_policy.guard", &*same), ("aws_iam_policy.app", &*quiet), (attach, &*swap)];
+    let o = plan_of("att-swap", &changes, &config, &[]);
+    assert!(o.text.contains("Deny removed") && o.text.contains("s3:DeleteBucket"), "{}", o.text);
+}
+
+#[test]
+fn deletions_that_open_something() {
+    let gone = delete(r#""bucket":"b","block_public_policy":true"#);
+    let o = plan_of("del-pab", &[("aws_s3_bucket_public_access_block.x", &gone)], "", &[]);
+    assert_eq!(o.code, 2, "{}", o.text);
+    let deny = r#""role":"r","policy_arn":"arn:aws:iam::aws:policy/AWSDenyAll""#;
+    let attach = "aws_iam_role_policy_attachment.x";
+    let o = plan_of("del-deny", &[(attach, &delete(deny))], "", &[]);
+    assert!(o.code == 2 && o.text.contains("detaches"), "{}", o.text);
+    // unless the role goes with it
+    let role = delete(r#""name":"r""#);
+    let o = plan_of("del-role", &[(attach, &delete(deny)), ("aws_iam_role.r", &role)], "", &[]);
+    assert_eq!(o.code, 0, "{}", o.text);
+    // an endpoint without a policy lets everything through
+    let only = r#"{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::mine/*"}"#;
+    let before = format!(r#""vpc_endpoint_id":"vpce-1","policy":"{}""#, doc(only));
+    let o = plan_of("del-vpce", &[("aws_vpc_endpoint_policy.x", &delete(&before))], "", &[]);
+    assert!(o.code == 1 && o.text.contains("No longer blocked"), "{}", o.text);
+    let o = plan_of(
+        "del-vpce2",
+        &[("aws_vpc_endpoint_policy.x", &delete(&before))],
+        "",
+        &["--forbid", "public"],
+    );
+    assert_eq!(o.code, 0, "{}", o.text);
+}
+
+#[test]
+fn scps_do_not_stop_strangers() {
+    let d = dir("scp-out");
+    let w = |n: &str, s: &str| {
+        let p = d.join(n);
+        std::fs::write(&p, policy(s)).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    let get = |who: &str| {
+        format!(
+            r#"{{"Effect":"Allow","Principal":{who},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}}"#
+        )
+    };
+    let old = w("old.json", &get(r#"{"AWS":"111111111111"}"#));
+    let new = w("new.json", &get("\"*\""));
+    let scp = w("scp.json", r#"{"Effect":"Allow","Action":"ec2:*","Resource":"*"}"#);
+    let o = run(&["diff", &old, &new, "--with", &scp]);
+    assert!(o.code == 1 && o.text.contains("compared without them"), "{}", o.text);
+    // a resource control policy does
+    let rcp = w(
+        "rcp.json",
+        r#"{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"StringNotEqualsIfExists":{"aws:PrincipalAccount":"111111111111"}}}"#,
+    );
+    let full = w("full.json", r#"{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"}"#);
+    let o = run(&["diff", &old, &new, "--with", &format!("{full},{rcp}"), "--forbid", "public"]);
+    assert_eq!(o.code, 0, "{}", o.text);
+}
+
+#[test]
+fn dynamic_blocks_are_not_in_the_configuration() {
+    let config = r#"{"mode":"managed","type":"aws_iam_role","name":"dyn","expressions":{"name":{"constant_value":"r"}}}"#;
+    let partly = create(
+        r#""name":"r","inline_policy":[{"name":"x"}]"#,
+        r#""inline_policy":[{"policy":true}]"#,
+    );
+    let o = plan_of("dyn", &[("aws_iam_role.dyn", &partly)], config, &[]);
+    assert!(o.code == 2 && o.text.contains("inline_policy is known only"), "{}", o.text);
+}
+
+#[test]
+fn holders_are_told_apart() {
+    let perm = |qualifier: &str| {
+        format!(
+            r#""function_name":"f","qualifier":"{qualifier}","action":"lambda:InvokeFunction","principal":"999999999999""#
+        )
+    };
+    let same = |a: &str| {
+        format!(r#"{{"actions":["no-op"],"before":{{{a}}},"after":{{{a}}},"after_unknown":{{}}}}"#)
+    };
+    let changes = [
+        ("aws_lambda_permission.dev", &*same(&perm("dev"))),
+        ("aws_lambda_permission.prod", &*create(&perm("prod"), "")),
+    ];
+    assert_eq!(plan_of("lambda-q", &changes, "", &[]).code, 1);
+    let open = r#""function_name":"f","action":"lambda:InvokeFunction","principal":"*""#;
+    let url = format!(r#"{open},"invoked_via_function_url":true"#);
+    let o = plan_of("lambda-url", &[("aws_lambda_permission.x", &update(&url, open))], "", &[]);
+    assert_eq!(o.code, 1, "{}", o.text);
+    // types this tool has no special knowledge of are compared one by one
+    let all = doc(r#"{"Effect":"Allow","Principal":"*","Action":"codeartifact:*","Resource":"*"}"#);
+    let repo = |domain: &str| {
+        format!(r#""domain":"{domain}","repository":"npm","policy_document":"{all}""#)
+    };
+    let kind = "aws_codeartifact_repository_permissions_policy";
+    let changes = [
+        (&*format!("{kind}.dev"), &*same(&repo("dev"))),
+        (&*format!("{kind}.prod"), &*create(&repo("prod"), "")),
+    ];
+    assert_eq!(plan_of("artifact", &changes, "", &[]).code, 1);
+}
+
+#[test]
+fn grants_without_a_policy_document_are_listed() {
+    for (kind, attrs) in [
+        ("aws_ami_launch_permission", r#""group":"all""#),
+        ("aws_lambda_layer_version_permission", r#""principal":"*""#),
+        ("aws_cloudwatch_event_permission", r#""principal":"*""#),
+        ("aws_snapshot_create_volume_permission", r#""account_id":"999999999999""#),
+        ("aws_vpc_endpoint_service_allowed_principal", r#""principal_arn":"*""#),
+        ("aws_ssm_document", r#""permissions":{"type":"Share","account_ids":"All"}"#),
+        ("aws_s3_bucket", r#""acl":"public-read""#),
+        ("aws_opensearchserverless_access_policy", r#""policy":"[{\"Principal\":[\"x\"]}]""#),
+        (
+            "awscc_iam_role",
+            r#""managed_policy_arns":["arn:aws:iam::aws:policy/AdministratorAccess"]"#,
+        ),
+    ] {
+        let o = plan_of("grants2", &[(&format!("{kind}.x"), &create(attrs, ""))], "", &[]);
+        assert_eq!(o.code, 2, "{kind}\n{}", o.text);
+    }
+    for (kind, attrs) in [
+        ("aws_s3_bucket", r#""acl":"private""#),
+        ("aws_ecr_lifecycle_policy", r#""policy":"{\"rules\":[]}""#),
+    ] {
+        let o = plan_of("grants3", &[(&format!("{kind}.x"), &create(attrs, ""))], "", &[]);
+        assert!(o.code == 0 && o.text.contains(kind), "{kind}\n{}", o.text);
+    }
+}
+
+#[test]
+fn errors_and_reasons_are_not_trusted_either() {
+    let bad = r#"{"Sid":"x\u001b[2J\n::error::hi","Effect":"Allow","Foo":1,"Action":"s3:*","Resource":"*"}"#;
+    let o = diff("spoof-error", bad, bad);
+    assert!(o.code == 2 && !o.text.contains('\u{1b}') && !o.text.contains("\n::"), "{}", o.text);
+    let key = "[click me](http://evil) <img src=x>";
+    let new = format!(
+        r#"{DENY},{{"Effect":"Allow","Action":"s3:ListBucket","Resource":"*","Condition":{{"NumericEquals":{{"{key}":"1"}},"StringLike":{{"{key}":"a"}}}}}}"#
+    );
+    let d = dir("spoof-reason");
+    let (a, b) = (d.join("old.json"), d.join("new.json"));
+    std::fs::write(&a, policy(DENY)).unwrap();
+    std::fs::write(&b, policy(&new)).unwrap();
+    let o = run(&["diff", a.to_str().unwrap(), b.to_str().unwrap(), "--format", "markdown"]);
+    let plain: String = o.text.split('`').step_by(2).collect();
+    assert!(o.code == 2 && !plain.contains("click"), "{}", o.text);
+}
+
+#[test]
+fn public_means_strangers() {
+    let one = r#"{"Effect":"Allow","Principal":{"AWS":"123456789012"},"Action":"kms:Decrypt","Resource":"*"}"#;
+    for cond in [
+        r#"{"StringEquals":{"kms:CallerAccount":"111111111111"}}"#,
+        r#"{"StringEquals":{"AWS:SourceOwner":"111111111111"}}"#,
+        r#"{"StringEquals":{"aws:VpceOrgID":"o-mine"}}"#,
+        r#"{"StringEquals":{"aws:VpceAccount":"111111111111"}}"#,
+        r#"{"ArnLike":{"aws:SourceVpcArn":"arn:aws:ec2:*:111111111111:vpc/*"}}"#,
+        r#"{"StringLike":{"aws:userId":"AROAEXAMPLE:*"}}"#,
+    ] {
+        let new = format!(
+            r#"{one},{{"Effect":"Allow","Principal":{{"AWS":"*"}},"Action":"kms:Decrypt","Resource":"*","Condition":{cond}}}"#
+        );
+        let o = diff_forbid("not-public", one, &new, "public");
+        assert_eq!(o.code, 0, "{cond}\n{}", o.text);
+    }
+    let mine = github("repo:acme/app:*");
+    let o = diff_forbid("gh-prefix", &mine, &github("repo:acme*"), "public");
+    assert!(o.code == 1 && o.text.contains("repo:acme-someone-else/"), "{}", o.text);
+}
+
+#[test]
+fn examples_can_really_happen() {
+    let get = |r: &str| {
+        format!(
+            r#"{{"Effect":"Allow","Principal":{{"AWS":"999999999999"}},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/{r}/*"}}"#
+        )
+    };
+    // the variable is the caller's own account, so these two are the same
+    let o = diff("own-account", &get("999999999999"), &get("${aws:PrincipalAccount}"));
+    assert_ne!(o.code, 1, "{}", o.text);
+    // the rule is about requests without TLS, so the example has to say so
+    let d = dir("tls");
+    let rule = d.join("rule.json");
+    std::fs::write(&rule, policy(r#"{"Effect":"Deny","Action":"s3:GetObject","Resource":"*","Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}"#)).unwrap();
+    let new = format!(r#"{DENY},{{{ALLOW_GET},"Resource":"*"}}"#);
+    let o = diff_forbid("tls", DENY, &new, rule.to_str().unwrap());
+    assert!(o.code == 1 && o.text.contains("aws:securetransport = false"), "{}", o.text);
 }

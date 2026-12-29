@@ -8,30 +8,34 @@ use crate::policy::{self, Doc, Res};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Attributes that say what a policy is attached to.
-const TARGETS: [&str; 18] = [
-    "role",
-    "user",
-    "group",
-    "permission_set_arn",
-    "bucket",
-    "queue_url",
-    "key_id",
-    "repository",
-    "repository_name",
-    "secret_arn",
-    "function_name",
-    "resource_arn",
-    "topic_arn",
-    "file_system_id",
-    "vpc_endpoint_id",
-    "domain_name",
-    "event_bus_name",
-    "policy_name",
+/// What a policy of this resource type is attached to: the attributes that identify it, all of them.
+/// Types that are not listed are compared by Terraform address.
+const HOLDERS: [(&str, &str, &[&str]); 21] = [
+    ("aws_iam_policy", "policy", &["name"]),
+    ("aws_iam_role", "role", &["name"]),
+    ("aws_iam_user", "user", &["name"]),
+    ("aws_iam_group", "group", &["name"]),
+    ("aws_iam_role_policy", "role", &["role"]),
+    ("aws_iam_user_policy", "user", &["user"]),
+    ("aws_iam_group_policy", "group", &["group"]),
+    ("aws_iam_role_policy_attachment", "role", &["role"]),
+    ("aws_iam_user_policy_attachment", "user", &["user"]),
+    ("aws_iam_group_policy_attachment", "group", &["group"]),
+    ("aws_ssoadmin_permission_set_inline_policy", "permission set", &["permission_set_arn"]),
+    ("aws_s3_bucket_policy", "bucket", &["bucket"]),
+    ("aws_sqs_queue_policy", "queue", &["queue_url"]),
+    ("aws_sns_topic_policy", "topic", &["arn"]),
+    ("aws_kms_key_policy", "key", &["key_id"]),
+    ("aws_ecr_repository_policy", "repository", &["repository"]),
+    ("aws_secretsmanager_secret_policy", "secret", &["secret_arn"]),
+    ("aws_efs_file_system_policy", "file system", &["file_system_id"]),
+    ("aws_glacier_vault_lock", "vault", &["vault_name"]),
+    ("aws_vpc_endpoint_policy", "VPC endpoint", &["vpc_endpoint_id"]),
+    ("aws_lambda_permission", "function", &["function_name", "qualifier"]),
 ];
 
-/// Resources that change who can do what without containing a policy document.
-const GRANTS: [&str; 20] = [
+/// Resources that change who can do what without containing a policy document: a part of their name.
+const GRANTS: [&str; 34] = [
     "aws_iam_",
     "aws_ssoadmin_",
     "aws_identitystore_group_membership",
@@ -45,14 +49,59 @@ const GRANTS: [&str; 20] = [
     "aws_verifiedpermissions_",
     "aws_cognito_identity_pool_",
     "aws_lambda_function_url",
+    "aws_lambda_layer_version_permission",
+    "aws_cloudwatch_event_permission",
+    "aws_ami_launch_permission",
+    "aws_snapshot_create_volume_permission",
+    "aws_vpc_endpoint_service_allowed_principal",
+    "aws_opensearchserverless_access_policy",
+    "aws_opensearch_authorize_vpc_endpoint_access",
     "aws_s3_bucket_acl",
     "aws_s3_object_acl",
     "aws_s3_bucket_public_access_block",
+    "aws_s3_bucket_ownership_controls",
     "aws_s3_account_public_access_block",
     "aws_s3control_access_grant",
     "aws_redshift_data_share",
+    "aws_redshift_endpoint_authorization",
     "aws_transfer_access",
+    "aws_transfer_user",
+    "aws_datazone_policy_grant",
+    "aws_quicksight_iam_policy_assignment",
+    "aws_dms_replication_task_assessment_policy",
+    "awscc_iam_",
 ];
+
+/// Deleting one of these can open something, because it blocked something.
+const GUARDS: [&str; 7] = [
+    "public_access_block",
+    "boundary",
+    "polic",
+    "membership",
+    "aws_organizations_",
+    "aws_lakeformation_",
+    "ownership_controls",
+];
+
+/// Attributes that share a resource without a policy document, and their harmless value.
+const SHARING: [(&str, &str, &str); 9] = [
+    ("aws_s3_bucket", "acl", "private"),
+    ("aws_s3_bucket", "grant", ""),
+    ("aws_s3_object", "acl", "private"),
+    ("aws_ssm_document", "permissions", ""),
+    ("aws_db_snapshot", "shared_accounts", ""),
+    ("aws_db_cluster_snapshot", "shared_accounts", ""),
+    ("aws_vpc_endpoint_service", "allowed_principals", ""),
+    ("aws_transfer_user", "role", ""),
+    ("aws_eks_cluster", "access_config", ""),
+];
+
+/// JSON in an attribute called "policy" that has nothing to do with access
+const OTHER_POLICIES: [&str; 6] =
+    ["lifecycle", "scaling", "retention", "backup", "data_protection", "replication"];
+
+/// What AWS uses for an endpoint without a policy of its own
+const ENDPOINT_DEFAULT: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"DefaultFullAccess","Effect":"Allow","Principal":"*","Action":"*","Resource":"*"}]}"#;
 
 /// Everything the plan says about one role, bucket, managed policy...
 #[derive(Default)]
@@ -71,8 +120,8 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// (address, why it could not be judged)
     pub skipped: Vec<(String, String)>,
-    /// Changes that do not look related to permissions
-    pub ignored: usize,
+    /// Resource types whose changes do not look related to permissions, and how many
+    pub ignored: BTreeMap<String, usize>,
 }
 
 struct Resource<'a> {
@@ -88,23 +137,47 @@ struct Resource<'a> {
 }
 
 impl Resource<'_> {
-    /// Will `attr` be known only after apply? Attributes nobody wrote also look like that, because
-    /// the provider fills them in; they do not count.
+    /// Will `attr` be known only after apply?
+    ///
+    /// Attributes nobody wrote also look unknown, because the provider fills them in. They do not count.
+    /// If only a part is unknown, somebody wrote it, even if the configuration does not show it:
+    /// Terraform leaves out `dynamic` blocks.
     fn pending(&self, attr: &str) -> bool {
-        let v = &self.unknown[attr];
-        let open = *v == true || v.as_array().is_some_and(|a| a.iter().any(has_true));
-        open && (self.config.is_null() || !self.config["expressions"][attr].is_null())
+        match &self.unknown[attr] {
+            Value::Bool(true) => {
+                self.config.is_null() || !self.config["expressions"][attr].is_null()
+            }
+            v => has_true(v),
+        }
     }
 
-    /// `aws_iam_policy.x` for `policy_arn = aws_iam_policy.x.arn`, as a full address prefix.
-    fn reference(&self, attr: &str, kind: &str) -> Option<String> {
-        let refs = self.config["expressions"][attr]["references"].as_array()?;
-        let name = refs.iter().filter_map(Value::as_str).find_map(|r| {
-            let mut p = r.split('.');
-            (p.next()? == kind).then(|| p.next())?.map(|n| n.split('[').next().unwrap_or(n))
-        })?;
+    /// The resource whose ARN this attribute is, if it is nothing else: `aws_iam_policy.x.arn`,
+    /// possibly with an index. Returns its address without index.
+    fn arn_of(&self, attr: &str, kind: &str) -> Option<String> {
+        let plain = ["count.index", "each.key", "each.value"];
+        let refs: Vec<&str> = self.config["expressions"][attr]["references"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|r| !plain.contains(r))
+            .collect();
+        let strip = |r: &str| r.split('[').next().unwrap_or(r).to_string();
+        let whole = refs.iter().find(|r| r.ends_with(".arn") || r.ends_with(".id"))?;
+        let name = strip(whole.rsplit_once('.')?.0);
+        let one = name.strip_prefix(kind)?.strip_prefix('.')?;
+        let same =
+            |r: &&str| strip(r) == name || strip(r.rsplit_once('.').map_or(*r, |x| x.0)) == name;
+        if one.contains('.') || !refs.iter().all(same) {
+            return None;
+        }
         let module = self.address.rfind(&format!("{}.", self.kind)).unwrap_or(0);
-        Some(format!("{}{kind}.{name}", &self.address[..module]))
+        Some(format!("{}{name}", &self.address[..module]))
+    }
+
+    /// `["a"]` of `aws_x.y["a"]`
+    fn index(&self) -> &str {
+        let last = self.address.rfind(&format!("{}.", self.kind)).unwrap_or(0);
+        self.address[last..].find('[').map_or("", |i| &self.address[last + i..])
     }
 }
 
@@ -168,22 +241,41 @@ fn lambda_statement(v: &Value) -> Option<String> {
         p => json!({"Service": p}),
     };
     let mut cond = serde_json::Map::new();
-    for (attr, op, key) in [
-        ("source_arn", "ArnLike", "aws:SourceArn"),
-        ("source_account", "StringEquals", "aws:SourceAccount"),
-        ("principal_org_id", "StringEquals", "aws:PrincipalOrgID"),
-        ("event_source_token", "StringEquals", "lambda:EventSourceToken"),
-        ("function_url_auth_type", "StringEquals", "lambda:FunctionUrlAuthType"),
-    ] {
-        if let Some(x) = v[attr].as_str().filter(|x| !x.is_empty()) {
-            cond.entry(op).or_insert(json!({}))[key] = json!(x);
-        }
+    for (attr, op, key) in LAMBDA {
+        let x = match &v[attr] {
+            Value::Bool(true) => "true".to_string(),
+            Value::String(s) if !s.is_empty() => s.clone(),
+            _ => continue,
+        };
+        cond.entry(op).or_insert(json!({}))[key] = json!(x);
     }
     let sid = v["statement_id"].as_str().unwrap_or_default();
     let stmt = json!({"Sid": sid, "Effect": "Allow", "Principal": who, "Action": v["action"],
         "Resource": "*", "Condition": cond});
     Some(json!({"Version": "2012-10-17", "Statement": [stmt]}).to_string())
 }
+
+const LAMBDA: [(&str, &str, &str); 6] = [
+    ("source_arn", "ArnLike", "aws:SourceArn"),
+    ("source_account", "StringEquals", "aws:SourceAccount"),
+    ("principal_org_id", "StringEquals", "aws:PrincipalOrgID"),
+    ("event_source_token", "StringEquals", "lambda:EventSourceToken"),
+    ("function_url_auth_type", "StringEquals", "lambda:FunctionUrlAuthType"),
+    ("invoked_via_function_url", "Bool", "lambda:InvokedViaFunctionUrl"),
+];
+
+/// Attributes of `aws_lambda_permission` that do not narrow it down
+const LAMBDA_OTHER: [&str; 9] = [
+    "principal",
+    "action",
+    "function_name",
+    "qualifier",
+    "statement_id",
+    "statement_id_prefix",
+    "id",
+    "region",
+    "timeouts",
+];
 
 type Texts = BTreeSet<(String, String)>;
 
@@ -239,6 +331,8 @@ pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
 
     let mut plan = Plan::default();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    // new policies that were compared as part of the roles they are attached to
+    let mut attached: BTreeSet<String> = BTreeSet::new();
     for r in &resources {
         let mut skip = |why: String| {
             if r.changed {
@@ -252,50 +346,48 @@ pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
             Some(key) => key,
             None => &r.address,
         };
-        let mut add = |what: String, docs: [Texts; 2], guardrail: bool| {
-            let g = groups.entry(format!("{what}\n{provider}")).or_default();
-            let [old, new] = docs;
-            if r.changed && old != new {
-                g.addresses.insert(r.address.clone());
-            }
-            g.old.extend(old);
-            g.new.extend(new);
-            g.guardrail |= guardrail;
-        };
         let place = |side: &Value, attr: &str| -> String {
-            let target = TARGETS.iter().find_map(|t| Some((t, side[*t].as_str()?)));
-            let region = side["region"].as_str().map_or(String::new(), |x| format!(" in {x}"));
-            let name = side["name"].as_str();
-            match (r.kind.as_str(), target, name) {
-                ("aws_iam_policy", _, Some(n)) => format!("policy {n}"),
-                ("aws_iam_role" | "aws_iam_user" | "aws_iam_group", _, Some(n)) => {
-                    let kind = &r.kind["aws_iam_".len()..];
-                    let trust = if attr == "assume_role_policy" { " (trust policy)" } else { "" };
-                    format!("{kind} {n}{trust}")
-                }
-                (k, Some((t, n)), _) if k.starts_with("aws_iam_") => format!("{t} {n}"),
-                (_, Some((t, n)), _) => {
-                    let t = ["_name", "_url", "_arn", "_id"]
-                        .iter()
-                        .find_map(|x| t.strip_suffix(x))
-                        .unwrap_or(t);
-                    format!("{} {n}{region}", t.replace('_', " "))
-                }
-                _ => String::new(),
-            }
-        };
-        // each side goes to its own holder: moving a policy takes it from one role and gives it to another
-        let mut both = |attr: &str, old: Texts, new: Texts, guardrail: bool| {
-            let at = |side: &Value| match place(side, attr) {
-                p if p.is_empty() => format!("\t{}\t{attr}", r.address),
-                p => p,
+            let alone = || format!("\t{}\t{attr}", r.address);
+            let Some((_, what, keys)) = HOLDERS.iter().find(|h| h.0 == r.kind) else {
+                return alone();
             };
-            let (a, b) = (at(r.before), at(r.after));
-            if a == b || r.before.is_null() || r.after.is_null() {
-                add(if r.after.is_null() { a } else { b }, [old, new], guardrail);
+            let mut out = what.to_string();
+            for k in *keys {
+                match &side[*k] {
+                    Value::String(v) => out += &format!(" {v}"),
+                    _ if r.unknown[*k] == true || *k == keys[0] => return alone(),
+                    _ => {}
+                }
+            }
+            if let Some(region) = side["region"].as_str() {
+                out += &format!(" in {region}");
+            }
+            out + if attr == "assume_role_policy" { " (trust policy)" } else { "" }
+        };
+        // Each side goes to its own holder: moving a policy takes it from one role and gives it to another.
+        let mut both = |attr: &str, old: Texts, new: Texts, more: &[&String]| {
+            let (a, b) = (place(r.before, attr), place(r.after, attr));
+            let (a, b) = match (r.before.is_null(), r.after.is_null()) {
+                (true, _) => (b.clone(), b),
+                (_, true) => (a.clone(), a),
+                _ => (a, b),
+            };
+            let guardrail =
+                r.kind == "aws_organizations_policy" || r.kind.starts_with("aws_vpc_endpoint");
+            let sides = if a == b {
+                vec![(a, old, new)]
             } else {
-                add(a, [old, Texts::new()], guardrail);
-                add(b, [Texts::new(), new], guardrail);
+                vec![(a, old, Texts::new()), (b, Texts::new(), new)]
+            };
+            for (what, old, new) in sides {
+                let g = groups.entry(format!("{what}\n{provider}")).or_default();
+                if r.changed && old != new {
+                    g.addresses.insert(r.address.clone());
+                    g.addresses.extend(more.iter().map(|a| a.to_string()));
+                }
+                g.old.extend(old);
+                g.new.extend(new);
+                g.guardrail |= guardrail;
             }
         };
         let doc = |side: &Value, attr: &str| {
@@ -306,23 +398,35 @@ pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
 
         if r.kind == "aws_lambda_permission" {
             let text = |v| lambda_statement(v).map(|t| (String::new(), t)).into_iter().collect();
-            let known = ["principal", "action", "function_name"];
-            if known.iter().any(|a| r.pending(a) && *a != "function_name") {
+            if ["principal", "action"].iter().any(|a| r.pending(a)) {
                 skip("known only after apply".into());
-            } else {
-                both("", text(r.before), text(r.after), false);
+                both("", text(r.before), Texts::new(), &[]);
+                continue;
             }
-            if ["source_arn", "source_account"].iter().any(|a| r.pending(a)) {
-                skip("its source_arn or source_account is known only after apply; compared as if it had none".into());
+            both("", text(r.before), text(r.after), &[]);
+            for (attr, ..) in LAMBDA {
+                if r.pending(attr) {
+                    skip(format!(
+                        "{attr} is known only after apply; compared as if it was not set"
+                    ));
+                }
+            }
+            let known = |k: &str| LAMBDA_OTHER.contains(&k) || LAMBDA.iter().any(|l| l.0 == k);
+            for (k, v) in r.after.as_object().into_iter().flatten() {
+                if !known(k) && !v.is_null() {
+                    skip(format!("this tool does not know its attribute {k}"));
+                }
             }
             continue;
         }
 
-        let attachment = r.kind.starts_with("aws_iam_") && r.kind.ends_with("_policy_attachment");
+        let attachment = ["role", "user", "group"]
+            .iter()
+            .any(|k| r.kind == format!("aws_iam_{k}_policy_attachment"));
         let arns: &[&str] = match r.kind.as_str() {
             "aws_iam_role" => &["managed_policy_arns", "permissions_boundary"],
             "aws_iam_user" => &["permissions_boundary"],
-            _ if attachment && r.kind != "aws_iam_policy_attachment" => &["policy_arn"],
+            _ if attachment => &["policy_arn"],
             _ => &[],
         };
         for attr in arns {
@@ -339,45 +443,92 @@ pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
                 }
                 continue;
             }
-            if r.pending(attr) {
-                // `policy_arn = aws_iam_policy.app.arn` of a policy this plan creates: that policy is
-                // compared as new on its own, so there is nothing left to judge here.
-                let judged = r.reference(attr, "aws_iam_policy").is_some_and(|p| {
-                    let mut it = resources
-                        .iter()
-                        .filter(|x| {
-                            x.address
-                                .strip_prefix(&p)
-                                .is_some_and(|r| r.is_empty() || r.starts_with('['))
-                        })
-                        .peekable();
-                    it.peek().is_some() && it.all(|x| x.before.is_null() && !x.pending("policy"))
-                });
-                if !judged {
-                    skip("attaches a policy that is known only after apply".into());
-                }
-                continue;
-            }
+            let short = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
             let texts = |arns: &BTreeSet<String>| -> Texts {
-                let short = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
                 arns.iter().filter_map(|a| Some((short(a), content(a)?))).collect()
             };
-            both(attr, texts(&old), texts(&new), false);
+            if r.pending(attr) {
+                // `policy_arn = aws_iam_policy.app.arn` of a policy this plan creates. Not for lists:
+                // the references do not show constants next to them.
+                let single = r.arn_of(attr, "aws_iam_policy").filter(|_| *attr == "policy_arn");
+                let source = single.and_then(|p| {
+                    let all: Vec<&Resource> = resources
+                        .iter()
+                        .filter(|x| x.kind == "aws_iam_policy" && !x.deleted)
+                        .filter(|x| x.address.strip_suffix(x.index()) == Some(&p))
+                        .collect();
+                    match all[..] {
+                        [one] => Some(one),
+                        _ => all
+                            .into_iter()
+                            .find(|x| !r.index().is_empty() && x.index() == r.index()),
+                    }
+                });
+                let found = source.filter(|x| !x.pending("policy"));
+                match found.and_then(|x| Some((x, x.after["policy"].as_str()?))) {
+                    Some((x, text)) => {
+                        let name = x.after["name"].as_str().unwrap_or_default();
+                        let new = Texts::from([(name.to_string(), text.to_string())]);
+                        both(attr, texts(&old), new, &[&x.address]);
+                        attached.insert(x.address.clone());
+                    }
+                    None => {
+                        both(attr, texts(&old), Texts::new(), &[]);
+                        skip(match r.after[*attr].is_array() || r.kind == "aws_iam_role" {
+                            true => format!("{attr} is known only after apply"),
+                            false => "attaches a policy that is known only after apply".into(),
+                        });
+                    }
+                }
+            } else {
+                both(attr, texts(&old), texts(&new), &[]);
+            }
             let moved = !r.before.is_null()
                 && !r.after.is_null()
                 && place(r.before, attr) != place(r.after, attr);
+            // if the role itself goes away, so does everything a policy denied it
+            let holder_gone = resources.iter().any(|x| {
+                x.deleted
+                    && x.kind
+                        == format!(
+                            "aws_iam_{}",
+                            place(r.before, attr).split(' ').next().unwrap_or("")
+                        )
+                    && place(r.before, attr)
+                        .ends_with(&format!(" {}", x.before["name"].as_str().unwrap_or("\n")))
+            });
             let differ = if moved { &old | &new } else { &old ^ &new };
-            for arn in differ.iter().filter(|a| content(a).is_none() && !r.deleted) {
-                let verb = if new.contains(arn) { "attaches" } else { "detaches" };
-                skip(format!("{verb} {arn}, whose content is not in the plan"));
+            for arn in differ.iter().filter(|a| content(a).is_none()) {
+                if new.contains(arn) {
+                    skip(format!("attaches {arn}, whose content is not in the plan"));
+                }
+                if old.contains(arn) && !holder_gone && !(r.deleted && r.kind == "aws_iam_role") {
+                    skip(format!("detaches {arn}, whose content is not in the plan"));
+                }
             }
         }
 
-        // The policy went away together with the thing it was on.
-        if r.deleted && !r.kind.contains("polic") {
+        let guard = GUARDS.iter().any(|g| r.kind.contains(g));
+        // The policy went away together with the thing it was on, or only access went away.
+        if r.deleted && !guard {
             continue;
         }
         let mut seen = false;
+        if r.kind.starts_with("aws_vpc_endpoint")
+            && ["aws_vpc_endpoint", "aws_vpc_endpoint_policy"].contains(&&*r.kind)
+        {
+            // Without a policy, everything goes through. A new endpoint takes nothing away or gives it.
+            let side = |v: &Value| match doc(v, "policy") {
+                d if d.is_empty() => Texts::from([(String::new(), ENDPOINT_DEFAULT.to_string())]),
+                d => d,
+            };
+            if r.pending("policy") {
+                skip("policy is known only after apply".into());
+            } else if r.kind == "aws_vpc_endpoint_policy" || !r.before.is_null() {
+                both("policy", side(r.before), side(r.after), &[]);
+            }
+            continue;
+        }
         let keys: BTreeSet<&String> = [r.before, r.after, r.unknown]
             .into_iter()
             .filter_map(Value::as_object)
@@ -385,38 +536,71 @@ pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
             .filter(|k| !k.starts_with("tags"))
             .collect();
         for attr in keys {
-            let policy_like =
-                attr.contains("polic") && !attr.ends_with("_id") && !attr.contains("arn");
+            let policy_like = attr.contains("polic")
+                && !attr.ends_with("_id")
+                && !attr.contains("arn")
+                && !OTHER_POLICIES.iter().any(|p| r.kind.contains(p) || attr.contains(p));
+            let (old, new) = (doc(r.before, attr), doc(r.after, attr));
             if policy_like && r.pending(attr) {
                 seen = true;
                 skip(format!("{attr} is known only after apply"));
+                both(attr, old, new, &[]);
                 continue;
             }
-            let (old, new) = (doc(r.before, attr), doc(r.after, attr));
             if old.is_empty() && new.is_empty() {
+                let json =
+                    |v: &Value| v.as_str().is_some_and(|s| s.trim_start().starts_with(['{', '[']));
+                let differs = r.before[attr] != r.after[attr];
+                if policy_like && differs && (json(&r.before[attr]) || json(&r.after[attr])) {
+                    seen = true;
+                    skip(format!("{attr} is not an IAM policy"));
+                }
                 continue;
             }
             seen = true;
-            let guardrail =
-                r.kind == "aws_organizations_policy" || r.kind.starts_with("aws_vpc_endpoint");
-            both(attr, old, new, guardrail);
+            both(attr, old, new, &[]);
         }
-        let grant = GRANTS.iter().any(|g| r.kind.starts_with(g));
+        for (_, attr, harmless) in SHARING.iter().filter(|s| s.0 == r.kind) {
+            let plain = |v: &Value| match v {
+                Value::Null => true,
+                Value::String(s) => s.is_empty() || s == harmless,
+                Value::Array(a) => a.is_empty(),
+                Value::Object(o) => o.is_empty(),
+                _ => false,
+            };
+            let (old, new) = (&r.before[*attr], &r.after[*attr]);
+            if r.pending(attr) || (old != new && !plain(new)) {
+                seen = true;
+                skip(format!("{attr} changes who can use it"));
+            }
+        }
+        let cloud_control = r.kind.starts_with("awscc_")
+            && ["polic", "permission", "grant"].iter().any(|p| r.kind.contains(p));
+        let grant = cloud_control || GRANTS.iter().any(|g| r.kind.starts_with(g));
         let holder = ["aws_iam_role", "aws_iam_user", "aws_iam_group"].contains(&r.kind.as_str());
-        if seen || holder || !arns.is_empty() {
+        if (seen && !r.kind.starts_with("awscc_iam_")) || holder || !arns.is_empty() {
             continue;
         }
         if grant {
-            let what = ["policy_arn", "policy_arns", "principal", "groups"]
-                .iter()
-                .find(|k| !r.after[**k].is_null())
-                .map_or(String::new(), |k| format!(": {k} = {}", r.after[*k]));
+            let what = [
+                "policy_arn",
+                "policy_arns",
+                "managed_policy_arns",
+                "principal",
+                "principal_arn",
+                "groups",
+            ]
+            .iter()
+            .find(|k| !r.after[**k].is_null())
+            .map_or(String::new(), |k| format!(": {k} = {}", r.after[*k]));
             let verb = if r.deleted { "removes" } else { "changes" };
-            skip(format!("{verb} a grant this tool does not read{what}"));
+            skip(format!("{verb} a grant or a guardrail this tool does not read{what}"));
         } else if r.changed {
-            plan.ignored += 1;
+            *plan.ignored.entry(r.kind.clone()).or_default() += 1;
         }
     }
+    let alone = |g: &Group| g.old.is_empty() && g.addresses.iter().all(|a| attached.contains(a));
+    groups.retain(|k, g| !(k.starts_with("policy ") && alone(g)));
 
     for (key, g) in groups {
         if g.addresses.is_empty() || g.old == g.new {

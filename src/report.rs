@@ -4,7 +4,7 @@ use crate::catalog::{Action, Catalog, DATA, LIST, PERMISSION, WRITE};
 use crate::engine::{Engine, Question, all_stmts, partitions, stmts};
 use crate::eval::{Layers, NullRule, Request, Verdict, applies, decide};
 use crate::policy::{Actions, Doc, Principal, Res, Stmt};
-use crate::solve::Outcome;
+use crate::solve::{ALWAYS, Outcome};
 use std::collections::{BTreeMap, HashSet};
 
 /// Stands for the name of an action that does not exist yet and only a wildcard can match
@@ -171,13 +171,24 @@ pub fn run(catalog: &Catalog, now: &Layers, q: &Question, skip: &HashSet<String>
                 }
                 Outcome::Sat(r) => r,
             };
+            let (old, rules) = match q {
+                Question::NewAccess { old, rules } => (Some(old), rules.unwrap_or_default()),
+                Question::Forbidden { rules } => (None, *rules),
+            };
             // The rules may have brought in keys that no policy looks at. Keep those that matter.
             let mut request = request;
             for k in request.ctx.keys().cloned().collect::<Vec<_>>() {
                 let used = |s: &&Stmt| {
                     s.conds.iter().any(|c| c.key == k) || s.variables().any(|v| v.0 == k)
                 };
-                if policies.iter().any(used) {
+                // `public` describes a sample stranger; a rule file means what it says
+                let ruled = |s: &&Stmt| {
+                    ALWAYS.contains(&k.as_str())
+                        && !s.label.starts_with("public:")
+                        && s.conds.iter().any(|c| c.key == k)
+                        && applies(s, &request, NullRule::Applies)
+                };
+                if policies.iter().any(used) || rules.iter().any(|s| ruled(&s)) {
                     continue;
                 }
                 let mut less = request.clone();
@@ -190,22 +201,17 @@ pub fn run(catalog: &Catalog, now: &Layers, q: &Question, skip: &HashSet<String>
             let Verdict::Allowed(allowed_by) = decide(now, &request, NullRule::Applies) else {
                 return Err(bug("the second evaluator does not allow this example"));
             };
-            let (old, rules) = match q {
-                Question::NewAccess { old, rules } => (Some(old), *rules),
-                Question::Forbidden { rules } => (None, Some(*rules)),
-            };
             let denied_before = match old.map(|o| decide(o, &request, NullRule::Applies)) {
                 Some(Verdict::Allowed(_)) => return Err(bug("the old policy allows it too")),
                 Some(Verdict::Denied(by)) => by,
                 Some(Verdict::Silent) | None => vec![],
             };
             let breaks: Vec<String> = rules
-                .into_iter()
-                .flatten()
+                .iter()
                 .filter(|s| applies(s, &request, NullRule::Applies))
                 .map(|s| s.label.clone())
                 .collect();
-            if rules.is_some() && breaks.is_empty() {
+            if !rules.is_empty() && breaks.is_empty() {
                 return Err(bug("no rule covers this example"));
             }
             let f = merged

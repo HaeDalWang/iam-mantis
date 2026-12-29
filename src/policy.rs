@@ -155,12 +155,18 @@ fn unwrap(v: &Value) -> &Value {
 }
 
 /// `name` is put in front of statement labels; empty for none.
+///
+/// The text may come from a stranger's pull request, and labels and errors reach terminals and CI logs.
 pub fn parse(name: &str, text: &str) -> Res<Doc> {
+    parse_doc(name, text).map_err(|e| crate::render::clean(&e))
+}
+
+fn parse_doc(name: &str, text: &str) -> Res<Doc> {
     let v: Value =
         serde_json::from_str(text).map_err(|e| format!("{name}: not valid JSON: {e}"))?;
     let v = unwrap(&v);
     if let Value::String(inner) = v {
-        return parse(name, inner);
+        return parse_doc(name, inner);
     }
     let vars = v.get("Version").and_then(Value::as_str) == Some("2012-10-17");
     let list = match v.get("Statement") {
@@ -173,7 +179,7 @@ pub fn parse(name: &str, text: &str) -> Res<Doc> {
         .enumerate()
         .map(|(i, s)| {
             let id = match s.get("Sid").and_then(Value::as_str) {
-                Some(sid) if !sid.is_empty() => sid.to_string(),
+                Some(sid) if !sid.is_empty() => crate::render::clean(sid),
                 _ => format!("#{}", i + 1),
             };
             let label = if name.is_empty() { id } else { format!("{name}:{id}") };

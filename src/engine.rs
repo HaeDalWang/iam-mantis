@@ -2,7 +2,7 @@
 
 use crate::catalog::{ACCOUNT, Action, Catalog};
 use crate::eval::{Layers, NullRule, Request, Verdict, applies, decide};
-use crate::policy::{Kind, Piece, Stmt, pieces};
+use crate::policy::{Kind, Piece, Principal, Stmt, pieces};
 use crate::solve::{ALWAYS, Expr, Outcome, Problem, Vars, is_global, negate};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -43,10 +43,19 @@ pub fn all_stmts<'a>(now: &'a Layers, q: &'a Question) -> Vec<&'a Stmt> {
 /// `aws`, plus other partitions the policies name (`arn:aws-cn:...`)
 pub fn partitions(all: &[&Stmt]) -> Vec<String> {
     let mut out = vec!["aws".to_string()];
+    let principals = all.iter().filter_map(|s| s.principals.as_ref()).flatten();
+    let named: Vec<&str> = principals
+        .filter_map(|p| match p {
+            Principal::Account { partition, .. } => Some(partition.as_str()),
+            Principal::Exact(e) => e.split(":arn:").nth(1)?.split(':').next(),
+            _ => None,
+        })
+        .collect();
     for p in all
         .iter()
         .flat_map(|s| s.texts())
         .filter_map(|t| t.strip_prefix("arn:")?.split(':').next())
+        .chain(named)
         .filter(|p| p.starts_with("aws-"))
     {
         let names: &[&str] = if p.contains(['*', '?']) { &["aws-cn", "aws-us-gov"] } else { &[p] };
@@ -88,6 +97,14 @@ fn assignments(all: &[&Stmt]) -> Vec<Vars> {
     let mut combined = base.clone();
     let mut absent = base.clone();
     for k in &keys {
+        let accounts = all.iter().filter_map(|s| s.principals.as_ref()).flatten().filter_map(|p| {
+            let id = match p {
+                Principal::Account { id, .. } => id.clone(),
+                Principal::Exact(e) => e.split(':').nth(5)?.to_string(),
+                _ => return None,
+            };
+            (k == "aws:principalaccount").then_some(id)
+        });
         let written: BTreeSet<String> = all
             .iter()
             .flat_map(|s| &s.conds)
@@ -104,6 +121,7 @@ fn assignments(all: &[&Stmt]) -> Vec<Vars> {
                     })
                     .collect()
             })
+            .chain(accounts)
             .collect();
         for (i, v) in written.into_iter().enumerate() {
             if i == 0 {
@@ -176,7 +194,14 @@ impl<'a> Engine<'a> {
         self.stmts.iter().map(|s| s.covers_action(action)).collect()
     }
 
-    fn attempt(&mut self, i: usize, sig: &[bool], a: &Action, strict: bool) -> Outcome {
+    fn attempt(
+        &mut self,
+        i: usize,
+        sig: &[bool],
+        a: &Action,
+        strict: bool,
+        uses_vars: bool,
+    ) -> Outcome {
         let (p, goals) = &mut self.tries[i];
         if !goals.contains_key(sig) {
             let mut goal = vec![p.allowed(self.now, &a.name)];
@@ -188,27 +213,27 @@ impl<'a> Engine<'a> {
             goal.extend(rules.map(|r| p.any_applies(r.iter(), &a.name)));
             goals.insert(sig.to_vec(), Expr::And(goal));
         }
-        p.solve(&goals[sig], a, strict)
+        p.solve(&goals[sig], a, strict, uses_vars)
     }
 
     pub fn ask(&mut self, sig: &[bool], a: &Action, strict: bool) -> Outcome {
-        let first = self.attempt(0, sig, a, strict);
         // does a covering statement use a variable, or put a condition on a key used as one?
         let uses_vars = self.stmts.iter().zip(sig).any(|(s, on)| {
             *on && (s.variables().next().is_some()
                 || s.conds.iter().any(|c| self.keys.contains(&c.key)))
         });
+        let first = self.attempt(0, sig, a, strict, uses_vars);
         if !matches!(first, Outcome::Unsat) || !uses_vars {
             return first;
         }
         // no value at all works: done
         let last = self.tries.len() - 1;
-        if let Outcome::Unsat = self.attempt(last, sig, a, strict) {
+        if let Outcome::Unsat = self.attempt(last, sig, a, strict, true) {
             return Outcome::Unsat;
         }
         let mut why = "may open, depending on the value of a policy variable";
         for i in 1..last {
-            if let Outcome::Sat(r) = self.attempt(i, sig, a, strict) {
+            if let Outcome::Sat(r) = self.attempt(i, sig, a, strict, true) {
                 if [NullRule::Applies, NullRule::Invalid].iter().all(|x| self.holds(&r, *x)) {
                     return Outcome::Sat(r);
                 }

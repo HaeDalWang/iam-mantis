@@ -204,6 +204,15 @@ impl<'a> Problem<'a> {
         }
     }
 
+    /// Keys used as variables that have a value in this try
+    fn chosen_keys(&self) -> impl Iterator<Item = &String> {
+        let m = match &self.vars {
+            Vars::Fixed(m) => Some(m),
+            Vars::Open(_) => None,
+        };
+        m.into_iter().flatten().filter(|(_, v)| v.is_some()).map(|(k, _)| k)
+    }
+
     /// Outer Some: the key is used as a variable. Inner: the value chosen for it.
     fn fixed(&self, key: &str) -> Option<Option<&String>> {
         match &self.vars {
@@ -344,7 +353,9 @@ impl<'a> Problem<'a> {
     }
 
     /// `strict`: only ARN formats and condition keys from the catalog. Otherwise any ARN and any key.
-    pub fn solve(&self, goal: &Expr, a: &Action, strict: bool) -> Outcome {
+    ///
+    /// `bind`: the goal uses policy variables, so the values chosen for them must fit the caller.
+    pub fn solve(&self, goal: &Expr, a: &Action, strict: bool, bind: bool) -> Outcome {
         let goal = simplify(goal, &BTreeMap::new());
         if goal == Expr::Const(false) {
             return Outcome::Unsat;
@@ -391,7 +402,14 @@ impl<'a> Problem<'a> {
         for ((shape, pretty, type_keys), caller) in
             shapes.iter().flat_map(|s| callers.iter().map(move |c| (s, *c)))
         {
+            // An anonymous caller has no aws:username that could be filled in.
+            let chosen =
+                |k: &&String| !caller.can_send(k) || caller.never(k, self.fixed(k).flatten());
+            if bind && caller != Caller::Identity && self.chosen_keys().any(|k| chosen(&k)) {
+                continue;
+            }
             let mut s = Search {
+                bind,
                 p: self,
                 a,
                 strict,
@@ -464,16 +482,18 @@ fn callers(action: &str) -> &'static [Caller] {
 /// An account that is not the reader's own, for examples.
 const OTHER_ACCOUNT: &str = "444455556666";
 
+/// `s` and at least one more character
+fn any_after(s: &str) -> Pat {
+    let mut p = lits(s);
+    p.extend([Tok::One(Class::Any), Tok::Many(Class::Any)]);
+    p
+}
+
 impl Caller {
     /// Principal strings of this kind, most readable first; the last one covers all of them.
     ///
     /// A role session counts as its role, so sessions only appear when a policy names one (`unusual`).
     fn shapes(self, partitions: &[String], unusual: bool) -> Vec<Need> {
-        let any_after = |s: &str| {
-            let mut p = lits(s);
-            p.extend([Tok::One(Class::Any), Tok::Many(Class::Any)]);
-            p
-        };
         let need = |pats| Need { pats, positive: true };
         let arns = |account: Pat, name: Pat| {
             let one = |p: &String| {
@@ -549,6 +569,11 @@ impl Caller {
         ALWAYS.contains(&key) && self.can_send(key)
     }
 
+    fn never(self, key: &str, value: Option<&String>) -> bool {
+        let all = self.values(key);
+        !all.is_empty() && !value.is_some_and(|v| all.contains(&v.as_str()))
+    }
+
     /// The only values the key can have for this caller; empty when not limited.
     fn values(self, key: &str) -> &'static [&'static str] {
         match (self, key) {
@@ -595,6 +620,7 @@ struct Search<'a> {
     pretty: Option<Need>,
     type_keys: &'a [String],
     caller: Caller,
+    bind: bool,
     /// Key values that follow from the chosen principal
     forced: HashMap<String, String>,
     cache: HashMap<VarLits, Option<Value>>,
@@ -758,6 +784,19 @@ impl Search<'_> {
             }
             Need::new(&pats, holds != c.op.negated)
         };
+        // a value chosen for ${aws:PrincipalAccount} is the account of the principal
+        let chosen =
+            LINKED.iter().filter(|_| self.bind && self.caller == Caller::Aws).filter_map(|k| {
+                let v = lits(self.p.fixed(k)??);
+                let pat = |p: &String| {
+                    [lits(&format!("AWS:arn:{p}:iam::")), v.clone(), any_after(":")].concat()
+                };
+                let pats = match *k == LINKED[0] {
+                    true => vec![[lits("AWS:"), v].concat()],
+                    false => self.p.partitions.iter().map(pat).collect(),
+                };
+                Some(Need { pats, positive: true })
+            });
         known
             .iter()
             .filter_map(|(a, w)| match &self.p.atoms[*a] {
@@ -765,6 +804,7 @@ impl Search<'_> {
                 Atom::Cond(c) if self.about_principal(c) => Some(of_cond(c, *w)),
                 _ => None,
             })
+            .chain(chosen)
             .collect()
     }
 

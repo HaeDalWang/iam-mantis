@@ -10,6 +10,7 @@ pub const BUILT_IN: [(&str, &str); 4] = [
     ("data-read", "read stored data, as classified by AWS (IsDataPlane)"),
 ];
 
+const GITHUB_SUB: &str = "token.actions.githubusercontent.com:sub";
 const GITHUB: &str = "oidc-provider/token.actions.githubusercontent.com";
 
 pub enum Rule {
@@ -23,7 +24,8 @@ impl Rule {
     }
 
     /// The statements of this rule for policies that consist of `about`.
-    pub fn stmts(&self, catalog: &Catalog, about: &[&Stmt]) -> Res<Vec<Stmt>> {
+    /// `filter`: they only decide what passes through (a VPC endpoint), so nobody is let in.
+    pub fn stmts(&self, catalog: &Catalog, about: &[&Stmt], filter: bool) -> Res<Vec<Stmt>> {
         let resource_based = about.iter().any(|s| s.principals.is_some());
         let name = match self {
             Rule::File(s) => return Ok(s.clone()),
@@ -34,7 +36,7 @@ impl Rule {
             // a trust policy that names a role is not "use any role"
             "escalation" if resource_based => vec![],
             "escalation" => policy::parse(name, include_str!("rules/escalation.json"))?.stmts,
-            "public" if !resource_based => vec![],
+            "public" if !resource_based || filter => vec![],
             "public" => public(about)?,
             _ => vec![Stmt {
                 label: name.into(),
@@ -82,7 +84,23 @@ fn public(about: &[&Stmt]) -> Res<Vec<Stmt>> {
     }
     let text = include_str!("rules/public.json").replace("STRANGER", stranger);
     let mut stmts = policy::parse("public", &text)?.stmts;
-    let last = stmts.last_mut().ok_or("rules/public.json is empty")?;
-    last.principals = Some(github);
+    let [_, account, repository] = &mut stmts[..] else {
+        return Err("rules/public.json must have three statements".into());
+    };
+    let everywhere = crate::engine::partitions(about);
+    let of = |partition| Principal::Account { partition, id: stranger.into() };
+    account.principals = Some(everywhere.into_iter().map(of).collect());
+    repository.principals = Some(github);
+    // "repo:acme*" without a slash also matches an organization that a stranger can register
+    for cond in repository.conds.iter_mut().filter(|c| c.key == GITHUB_SUB) {
+        let subs = about.iter().flat_map(|s| &s.conds).filter(|c| c.key == GITHUB_SUB);
+        for sub in subs.flat_map(|c| &c.values).filter_map(|v| v.strip_prefix("repo:")) {
+            let owner = sub.split('/').next().unwrap_or_default();
+            if owner.contains(['*', '?']) && !owner.contains("${") {
+                let taken = owner.replace('*', "-someone-else").replace('?', "x");
+                cond.values.push(format!("repo:{taken}/*"));
+            }
+        }
+    }
     Ok(stmts)
 }

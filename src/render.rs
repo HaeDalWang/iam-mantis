@@ -29,7 +29,8 @@ pub struct Output {
     pub is_check: bool,
     pub items: Vec<Item>,
     pub skipped: Vec<(String, String)>,
-    pub ignored: usize,
+    /// Changed resources that were not looked at, by type
+    pub ignored: BTreeMap<String, usize>,
     pub notes: Vec<String>,
     pub catalog_date: String,
     /// Most action names to list per finding
@@ -55,7 +56,7 @@ impl Item {
 }
 
 /// Policy text ends up in terminals and pull request comments: keep control characters out.
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
 }
 
@@ -263,9 +264,8 @@ impl Output {
         for n in &self.notes {
             o += &st.dim(&format!("{n}\n"));
         }
-        if self.ignored > 0 {
-            let n = plural(self.ignored, "other resource change");
-            o += &st.dim(&format!("{n} did not look related to permissions.\n"));
+        if let Some(line) = self.not_looked_at(|k| k.to_string()) {
+            o += &st.dim(&format!("{line}\n"));
         }
         while o.contains("\n\n\n") {
             o = o.replace("\n\n\n", "\n\n");
@@ -335,6 +335,17 @@ impl Output {
             }
             *o += "\n";
         }
+    }
+
+    /// Names the types, so that a permission this tool does not know about can be noticed.
+    fn not_looked_at(&self, show: impl Fn(&str) -> String) -> Option<String> {
+        let n: usize = self.ignored.values().sum();
+        let kinds: Vec<String> =
+            self.ignored.keys().take(self.max).map(|k| show(&clean(k))).collect();
+        let more = self.ignored.len() - kinds.len();
+        let more = if more > 0 { format!(" and {more} more types") } else { String::new() };
+        let n = (n > 0).then(|| plural(n, "other resource change"))?;
+        Some(format!("{n} did not look related to permissions: {}{more}", kinds.join(", ")))
     }
 
     /// `s3:Get*, s3:Put* and 3 more`
@@ -424,9 +435,8 @@ impl Output {
             o += "This plan changes no permissions.\n\n";
         }
         o += &format!("<sub>AWS action catalog of {}.", self.catalog_date);
-        if self.ignored > 0 {
-            let n = plural(self.ignored, "other resource change");
-            o += &format!(" {n} did not look related to permissions.");
+        if let Some(line) = self.not_looked_at(code) {
+            o += &format!(" {line}");
         }
         o + "</sub>\n"
     }
@@ -480,7 +490,7 @@ impl Output {
             let n = plural(r.unknown.len(), "action");
             *o += &format!("**Undecided: {n}** (this does not mean safe)\n\n");
             for (a, why) in self.undecided(r) {
-                *o += &format!("- {}: {}\n", code(&a), clean(&why));
+                *o += &format!("- {}: {}\n", code(&a), code(&why));
             }
             *o += "\n";
         }
@@ -536,6 +546,7 @@ impl Output {
                     "findings": list(b), "undecided": unknown(b),
                 })),
             })).collect::<Vec<_>>(),
+            "ignored": self.ignored,
             "not_checked": self.skipped.iter().map(|(a, w)| json!({"address": a, "reason": w})).collect::<Vec<_>>(),
         })
     }

@@ -12,8 +12,15 @@
         "StringEqualsIfExists": {
           "aws:SourceVpc": "vpc-of-a-stranger",
           "aws:SourceVpce": "vpce-of-a-stranger",
-          "s3:DataAccessPointAccount": "STRANGER"
+          "aws:SourceVpcArn": "arn:aws:ec2:us-east-1:STRANGER:vpc/vpc-of-a-stranger",
+          "aws:VpceAccount": "STRANGER",
+          "aws:VpceOrgID": "o-stranger",
+          "aws:SourceOwner": "STRANGER",
+          "kms:CallerAccount": "STRANGER",
+          "s3:DataAccessPointAccount": "STRANGER",
+          "s3:DataAccessPointArn": "arn:aws:s3:us-east-1:STRANGER:accesspoint/x"
         },
+        "ForAllValues:StringLike": { "aws:VpceOrgPaths": "o-stranger/*" },
         "IpAddressIfExists": { "aws:SourceIp": "203.0.113.0/24" }
       }
     },
@@ -26,11 +33,21 @@
       "Condition": {
         "StringEqualsIfExists": {
           "aws:PrincipalOrgID": "o-stranger",
+          "aws:userId": "AIDAOFASTRANGER",
           "aws:SourceVpc": "vpc-of-a-stranger",
           "aws:SourceVpce": "vpce-of-a-stranger",
-          "s3:DataAccessPointAccount": "STRANGER"
+          "aws:SourceVpcArn": "arn:aws:ec2:us-east-1:STRANGER:vpc/vpc-of-a-stranger",
+          "aws:VpceAccount": "STRANGER",
+          "aws:VpceOrgID": "o-stranger",
+          "aws:SourceOwner": "STRANGER",
+          "kms:CallerAccount": "STRANGER",
+          "s3:DataAccessPointAccount": "STRANGER",
+          "s3:DataAccessPointArn": "arn:aws:s3:us-east-1:STRANGER:accesspoint/x"
         },
-        "ForAllValues:StringLike": { "aws:PrincipalOrgPaths": "o-stranger/*" },
+        "ForAllValues:StringLike": {
+          "aws:PrincipalOrgPaths": "o-stranger/*",
+          "aws:VpceOrgPaths": "o-stranger/*"
+        },
         "IpAddressIfExists": { "aws:SourceIp": "203.0.113.0/24" }
       }
     },
@@ -40,7 +57,16 @@
       "Principal": { "Federated": "GITHUB" },
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
-        "StringLike": { "token.actions.githubusercontent.com:sub": "repo:someone-else/*" }
+        "StringLike": {
+          "token.actions.githubusercontent.com:sub": ["repo:someone-else/*"]
+        },
+        "StringLikeIfExists": {
+          "token.actions.githubusercontent.com:repository": "someone-else/*",
+          "token.actions.githubusercontent.com:repository_id": "id-of-a-stranger",
+          "token.actions.githubusercontent.com:repository_owner": "someone-else",
+          "token.actions.githubusercontent.com:repository_owner_id": "id-of-a-stranger",
+          "token.actions.githubusercontent.com:job_workflow_ref": "someone-else/*"
+        }
       }
     }
   ]

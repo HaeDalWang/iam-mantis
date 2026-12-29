@@ -13,7 +13,7 @@ mod solve;
 mod value;
 
 use catalog::{Catalog, LIST, UNCLASSIFIED, WRITE};
-use engine::{Question, stmts};
+use engine::Question;
 use eval::Layers;
 use policy::{Doc, Principal, Res, Stmt};
 use render::{Item, Output, Style};
@@ -163,30 +163,55 @@ fn on_itself<'a>(docs: impl Iterator<Item = &'a Doc>) -> bool {
     docs.flat_map(|d| &d.stmts).all(|s| s.principals.is_some() && s.resources == ["*"])
 }
 
+fn has_principal(docs: &[Doc]) -> bool {
+    docs.iter().flat_map(|d| &d.stmts).any(|s| s.principals.is_some())
+}
+
 struct Options {
     limits: Vec<Vec<Doc>>,
     rules: Vec<Rule>,
 }
 
 impl Options {
-    fn layers(&self, main: Vec<Doc>) -> Layers {
-        std::iter::once(main).chain(self.limits.iter().cloned()).collect()
+    /// The policy and the limits that apply to it. An SCP or boundary limits the holder of an identity
+    /// policy, but not strangers, services and other accounts in a resource policy. Resource control
+    /// policies (with a Principal) are the other way round.
+    fn layers(&self, main: Vec<Doc>, resource_based: bool) -> Layers {
+        let fits = |l: &&Vec<Doc>| has_principal(l) == resource_based;
+        std::iter::once(main).chain(self.limits.iter().filter(fits).cloned()).collect()
     }
 
-    fn rule_stmts(&self, catalog: &Catalog, about: &[&Stmt]) -> Res<Vec<Stmt>> {
-        let all: Res<Vec<Vec<Stmt>>> = self.rules.iter().map(|r| r.stmts(catalog, about)).collect();
+    /// Something to say if a limit was left out
+    fn left_out(&self, resource_based: bool) -> Option<String> {
+        let some = self.limits.iter().any(|l| has_principal(l) != resource_based);
+        some.then(|| match resource_based {
+            true => "SCPs and boundaries in --with do not limit callers from outside, so resource policies were compared without them.".into(),
+            false => "Resource control policies in --with say nothing about resources outside the organization, so identity policies were compared without them.".into(),
+        })
+    }
+
+    fn rule_stmts(&self, catalog: &Catalog, about: &[&Stmt], filter: bool) -> Res<Vec<Stmt>> {
+        let all: Res<Vec<Vec<Stmt>>> =
+            self.rules.iter().map(|r| r.stmts(catalog, about, filter)).collect();
         Ok(all?.concat())
     }
 
-    fn compare(&self, catalog: &Catalog, old: Vec<Doc>, new: Vec<Doc>) -> Res<Item> {
+    fn compare(
+        &self,
+        catalog: &Catalog,
+        old: Vec<Doc>,
+        new: Vec<Doc>,
+        guardrail: bool,
+    ) -> Res<Item> {
         same_kind(&[&old, &new], &self.limits)?;
-        let (old, new) = (self.layers(old), self.layers(new));
+        let resource_based = has_principal(&old) || has_principal(&new);
+        let (old, new) = (self.layers(old, resource_based), self.layers(new, resource_based));
         let report = report::compare(catalog, &old, &new, None)?;
         let on_itself = on_itself(old[0].iter().chain(&new[0]));
-        let mut item = Item { report, on_itself, ..Default::default() };
+        let mut item = Item { report, on_itself, guardrail, ..Default::default() };
         if !self.rules.is_empty() {
             let about: Vec<&Stmt> = old[0].iter().chain(&new[0]).flat_map(|d| &d.stmts).collect();
-            let rules = self.rule_stmts(catalog, &about)?;
+            let rules = self.rule_stmts(catalog, &about, guardrail)?;
             // nothing new means nothing forbidden is new
             item.broken = Some(if item.report.code() == 0 || rules.is_empty() {
                 Report { checked: item.report.checked, ..Default::default() }
@@ -296,7 +321,7 @@ fn real_main() -> Res<u8> {
         is_check: pos[0] == "check",
         items: vec![],
         skipped: vec![],
-        ignored: 0,
+        ignored: Default::default(),
         notes: vec![],
         catalog_date: catalog.date.clone(),
         max: if all { usize::MAX } else { 12 },
@@ -304,9 +329,16 @@ fn real_main() -> Res<u8> {
     match pos[..] {
         ["diff", old, new] => {
             let (old, new) = (load(old)?, load(new)?);
-            let mut item = opt.compare(&catalog, old.clone(), new.clone())?;
+            let mut item = opt.compare(&catalog, old.clone(), new.clone(), false)?;
+            let resource_based = has_principal(&old) || has_principal(&new);
+            out.notes.extend(opt.left_out(resource_based));
             if format == "text" {
-                let back = report::compare(&catalog, &opt.layers(new), &opt.layers(old), None)?;
+                let back = report::compare(
+                    &catalog,
+                    &opt.layers(new, resource_based),
+                    &opt.layers(old, resource_based),
+                    None,
+                )?;
                 let real = back.findings.iter().filter(|f| f.tier == Tier::Real);
                 item.removed = Some(real.map(|f| f.actions.len()).sum());
             }
@@ -318,15 +350,13 @@ fn real_main() -> Res<u8> {
             }
             let docs = load(policy)?;
             same_kind(&[&docs], &opt.limits)?;
-            let now = opt.layers(docs);
+            let resource_based = has_principal(&docs);
+            out.notes.extend(opt.left_out(resource_based));
+            let now = opt.layers(docs, resource_based);
             let about: Vec<&Stmt> = now[0].iter().flat_map(|d| &d.stmts).collect();
-            let rules = opt.rule_stmts(&catalog, &about)?;
+            let rules = opt.rule_stmts(&catalog, &about, false)?;
             if rules.is_empty() {
-                let kind = if stmts(&now).any(|s| s.principals.is_some()) {
-                    "resource"
-                } else {
-                    "identity"
-                };
+                let kind = if resource_based { "resource" } else { "identity" };
                 return Err(format!("these built-in rules say nothing about {kind} policies"));
             }
             let q = Question::Forbidden { rules: &rules };
@@ -341,14 +371,10 @@ fn real_main() -> Res<u8> {
             for c in plan.changes {
                 let title = c.addresses.into_iter().collect::<Vec<_>>().join(", ");
                 let created = c.old.is_empty();
-                match opt.compare(&catalog, c.old, c.new) {
-                    Ok(i) => out.items.push(Item {
-                        title,
-                        holder: c.holder,
-                        created,
-                        guardrail: c.guardrail,
-                        ..i
-                    }),
+                let left_out = opt.left_out(has_principal(&c.old) || has_principal(&c.new));
+                out.notes.extend(left_out.filter(|n| !out.notes.contains(n)));
+                match opt.compare(&catalog, c.old, c.new, c.guardrail) {
+                    Ok(i) => out.items.push(Item { title, holder: c.holder, created, ..i }),
                     Err(e) => out.skipped.push((title, e)),
                 }
             }

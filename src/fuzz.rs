@@ -110,7 +110,11 @@ fn who_condition(r: &mut Rng) -> (String, Value) {
     let ie = *r.pick(&["", "", "IfExists"]);
     let account = |r: &mut Rng| r.pick(&ACCOUNTS[..2]).to_string();
     let equal = *r.pick(&["StringEquals", "StringNotEquals"]);
-    match r.below(8) {
+    match r.below(9) {
+        8 => {
+            let own = r.pick(&["${aws:PrincipalAccount}", ACCOUNTS[0]]).to_string();
+            (format!("{equal}{ie}"), json!({TAG: own}))
+        }
         0 | 1 => (format!("{equal}{ie}"), json!({"aws:PrincipalAccount": r.some(2, account)})),
         2 | 3 => {
             let op = *r.pick(&["ArnLike", "ArnNotLike", "StringLike", "StringNotLike"]);
@@ -244,6 +248,8 @@ impl World {
             "AA",
             "cab",
             "\u{E000}",
+            ACCOUNTS[0],
+            ACCOUNTS[2],
             "a\u{E000}",
         ];
         let mut dims = vec![
