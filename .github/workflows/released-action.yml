@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - id: mantis
         continue-on-error: true
-        uses: HaeDalWang/iam-mantis@v0.1.0
+        uses: HaeDalWang/iam-mantis@released-action
         with:
           plan: examples/terraform/plan.json
           forbid: |

@@ -17,7 +17,7 @@ inputs:
   managed:
     description: Folder with AWS managed policies, one file per policy, named like the policy.
   comment:
-    description: Keep one comment on the pull request up to date. Needs `pull-requests: write`.
+    description: 'Keep one comment on the pull request up to date. Needs `pull-requests: write`.'
     default: "false"
   fail-on-undecided:
     description: Also fail when something could not be judged.

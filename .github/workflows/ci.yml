@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Intel for macOS: arm64 runners can take very long to get
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -48,16 +49,16 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: cargo build --release --locked
-      - name: The example plan must fail with exit code 1
-        run: |
-          code=0
-          .github/action.sh || code=$?
-          test "$code" = 1
+      - id: mantis
+        continue-on-error: true
+        uses: ./
+        with:
+          plan: examples/terraform/plan.json
+          forbid: public
         env:
           IAM_MANTIS: target/release/iam-mantis
-          PLAN: examples/terraform/plan.json
-          FORBID: public
-          WITH: ""
-          MANAGED: ""
-          COMMENT: "false"
-          FAIL_ON_UNDECIDED: "true"
+      - name: The example plan must have failed with exit code 1
+        run: test "$OUTCOME" = failure && test "$CODE" = 1
+        env:
+          OUTCOME: ${{ steps.mantis.outcome }}
+          CODE: ${{ steps.mantis.outputs.exit-code }}
