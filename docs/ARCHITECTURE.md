@@ -52,7 +52,13 @@ There are limits on the number of steps and automaton states. Reaching one means
 
 Policies are grouped by what they are attached to, not by address. Unchanged policies of the same role count on both sides, so moving a statement between two policies of one role opens nothing. Two provider configurations may be two accounts, so their roles are kept apart even if they share a name.
 
-Three kinds of change end up under "check by hand": values known only after apply, grants without a policy document (EKS access entries, Lake Formation, ...), and policies the parser refuses.
+A new policy that is attached in the same plan has no ARN yet. iam-mantis follows the reference and judges it as part of the role.
+
+Three kinds of change end up under "check by hand": values known only after apply, grants without a policy document (EKS access entries, Lake Formation, ...), and policies the parser refuses. The types of all other changed resources are named at the end, so that a missing one can be noticed.
+
+`--with` takes two kinds of limits. SCPs and permissions boundaries limit the holder of an identity policy, so they are used for identity policies only: they do not stop a stranger from using a public bucket. Resource control policies, which have a `Principal`, are used for resource policies only.
+
+SCPs and VPC endpoint policies grant nothing themselves. A change that widens one is reported as "no longer blocked by this guardrail".
 
 ## Where AWS is ambiguous
 

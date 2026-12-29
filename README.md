@@ -49,7 +49,7 @@ $ terraform show -json tfplan | iam-mantis plan - --forbid public --forbid secre
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/plan-dark.png">
-  <img src="assets/plan-light.png" alt="iam-mantis finds that every GitHub repository can assume the deploy role, and that ReadOnlyAccess lets the audit role read SSM parameters. The other four changes break no rule.">
+  <img src="assets/plan-light.png" alt="iam-mantis finds that every GitHub repository can assume the deploy role, and that ReadOnlyAccess lets the audit role read SSM parameters. The other three changes break no rule.">
 </picture>
 
 This is the real output for [examples/terraform](examples/terraform/main.tf). One trust policy lost its condition on the repository, so any repository on GitHub could deploy. And `ReadOnlyAccess` can read parameter values, `SecureString` included if the key allows it.
@@ -125,6 +125,7 @@ Read these before you let it guard something.
 
 - It compares policies, not accounts. "New access" means these policies allow it. Another policy, an SCP or a missing permission on the other side may still block it.
 - It has been checked against brute force and against another open source evaluator ([numbers](docs/ARCHITECTURE.md#how-we-know-it-is-right)). It has **not** been compared with live AWS yet.
+- In a Terraform plan, a `dynamic` block whose content is completely unknown leaves no trace in the JSON, so it cannot be listed. Everything else that is unknown is.
 - It does not follow chains such as "can pass a role, so can become admin". `--forbid escalation` flags the first step.
 - `NotPrincipal`, CloudFormation and CDK are not supported.
 - AWS adds actions every week. The built-in list has a date, shown by `--version`.
