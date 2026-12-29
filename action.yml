@@ -24,7 +24,7 @@ inputs:
     default: "true"
   version:
     description: Release of iam-mantis to download.
-    default: 0.1.0
+    default: 0.1.1
   token:
     description: Used to download the release and to write the comment.
     default: ${{ github.token }}
@@ -48,4 +48,3 @@ runs:
         FAIL_ON_UNDECIDED: ${{ inputs.fail-on-undecided }}
         VERSION: ${{ inputs.version }}
         PULL_REQUEST: ${{ github.event.pull_request.number }}
-        ACTION_REPOSITORY: ${{ github.action_repository || github.repository }}

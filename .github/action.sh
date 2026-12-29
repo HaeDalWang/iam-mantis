@@ -13,7 +13,7 @@ if [[ -z ${IAM_MANTIS:-} ]]; then
   esac
   dir=$(mktemp -d)
   name=iam-mantis-$target.tar.gz
-  gh release download "v$VERSION" --repo "$ACTION_REPOSITORY" --dir "$dir" \
+  gh release download "v$VERSION" --repo HaeDalWang/iam-mantis --dir "$dir" \
     --pattern "$name" --pattern "$name.sha256"
   (cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum -c "$name.sha256"; else shasum -a 256 -c "$name.sha256"; fi)
   tar -xzf "$dir/$name" -C "$dir"
