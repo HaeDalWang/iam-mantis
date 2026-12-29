@@ -12,13 +12,15 @@
         "StringEqualsIfExists": {
           "aws:SourceVpc": "vpc-of-a-stranger",
           "aws:SourceVpce": "vpce-of-a-stranger",
-          "aws:SourceVpcArn": "arn:aws:ec2:us-east-1:STRANGER:vpc/vpc-of-a-stranger",
           "aws:VpceAccount": "STRANGER",
           "aws:VpceOrgID": "o-stranger",
           "aws:SourceOwner": "STRANGER",
           "kms:CallerAccount": "STRANGER",
-          "s3:DataAccessPointAccount": "STRANGER",
-          "s3:DataAccessPointArn": "arn:aws:s3:us-east-1:STRANGER:accesspoint/x"
+          "s3:DataAccessPointAccount": "STRANGER"
+        },
+        "ArnLikeIfExists": {
+          "aws:SourceVpcArn": "arn:*:ec2:*:STRANGER:vpc/*",
+          "s3:DataAccessPointArn": "arn:*:s3:*:STRANGER:accesspoint/*"
         },
         "ForAllValues:StringLike": { "aws:VpceOrgPaths": "o-stranger/*" },
         "IpAddressIfExists": { "aws:SourceIp": "203.0.113.0/24" }
@@ -33,16 +35,18 @@
       "Condition": {
         "StringEqualsIfExists": {
           "aws:PrincipalOrgID": "o-stranger",
-          "aws:userId": "AIDAOFASTRANGER",
           "aws:SourceVpc": "vpc-of-a-stranger",
           "aws:SourceVpce": "vpce-of-a-stranger",
-          "aws:SourceVpcArn": "arn:aws:ec2:us-east-1:STRANGER:vpc/vpc-of-a-stranger",
           "aws:VpceAccount": "STRANGER",
           "aws:VpceOrgID": "o-stranger",
           "aws:SourceOwner": "STRANGER",
           "kms:CallerAccount": "STRANGER",
-          "s3:DataAccessPointAccount": "STRANGER",
-          "s3:DataAccessPointArn": "arn:aws:s3:us-east-1:STRANGER:accesspoint/x"
+          "s3:DataAccessPointAccount": "STRANGER"
+        },
+        "StringLikeIfExists": { "aws:userId": ["AIDAOFASTRANGER", "AROAOFASTRANGER:*"] },
+        "ArnLikeIfExists": {
+          "aws:SourceVpcArn": "arn:*:ec2:*:STRANGER:vpc/*",
+          "s3:DataAccessPointArn": "arn:*:s3:*:STRANGER:accesspoint/*"
         },
         "ForAllValues:StringLike": {
           "aws:PrincipalOrgPaths": "o-stranger/*",

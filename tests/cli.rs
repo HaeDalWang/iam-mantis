@@ -949,3 +949,135 @@ fn examples_can_really_happen() {
     let o = diff_forbid("tls", DENY, &new, rule.to_str().unwrap());
     assert!(o.code == 1 && o.text.contains("aws:securetransport = false"), "{}", o.text);
 }
+
+fn no_op(sides: &str) -> String {
+    format!(
+        r#"{{"actions":["no-op"],"before":{{{sides}}},"after":{{{sides}}},"after_unknown":{{}}}}"#
+    )
+}
+
+#[test]
+fn a_role_mirrors_policies_that_other_resources_own() {
+    let deny = doc(DENY);
+    let arn = "arn:aws:iam::123456789012:policy/guard";
+    let config = r#"{"mode":"managed","type":"aws_iam_role","name":"r","expressions":{"name":{"constant_value":"r"}}}"#;
+    let role = no_op(&format!(
+        r#""name":"r","inline_policy":[{{"name":"deny","policy":"{deny}"}}],"managed_policy_arns":["{arn}"]"#
+    ));
+    let gone = delete(&format!(r#""name":"deny","role":"r","policy":"{deny}""#));
+    let changes = [("aws_iam_role.r", &*role), ("aws_iam_role_policy.deny", &*gone)];
+    let o = plan_of("mirror", &changes, config, &[]);
+    assert!(o.code == 1 && o.text.contains("Deny removed"), "{}", o.text);
+
+    let guard = no_op(&format!(r#""name":"guard","arn":"{arn}","policy":"{deny}""#));
+    let off = delete(&format!(r#""role":"r","policy_arn":"{arn}""#));
+    let changes = [
+        ("aws_iam_role.r", &*role),
+        ("aws_iam_policy.guard", &*guard),
+        ("aws_iam_role_policy_attachment.x", &*off),
+    ];
+    let o = plan_of("mirror2", &changes, config, &[]);
+    assert!(o.code == 1 && o.text.contains("Deny removed"), "{}", o.text);
+}
+
+#[test]
+fn the_index_of_a_reference_counts() {
+    let p = |action: &str| {
+        let d = doc(&format!(r#"{{"Effect":"Allow","Action":"{action}","Resource":"*"}}"#));
+        create(&format!(r#""name":"{}","policy":"{d}""#, &action[..3]), r#""arn":true"#)
+    };
+    let (a, b) = (p("s3:*"), p("sqs:SendMessage"));
+    let has = no_op(&format!(
+        r#""name":"q","role":"b","policy":"{}""#,
+        doc(r#"{"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*"}"#)
+    ));
+    let attach = create(r#""role":"b""#, r#""policy_arn":true"#);
+    let changes = [
+        (r#"aws_iam_policy.p[\"a\"]"#, &*a),
+        (r#"aws_iam_policy.p[\"b\"]"#, &*b),
+        ("aws_iam_role_policy.q", &*has),
+        (r#"aws_iam_role_policy_attachment.x[\"b\"]"#, &*attach),
+    ];
+    let config = |refs: &str| {
+        format!(
+            r#"{{"mode":"managed","type":"aws_iam_role_policy_attachment","name":"x","expressions":{{"policy_arn":{{"references":[{refs}]}}}}}}"#
+        )
+    };
+    let fixed = r#""aws_iam_policy.p[\"a\"].arn","aws_iam_policy.p[\"a\"]","aws_iam_policy.p""#;
+    let o = plan_of("index", &changes, &config(fixed), &[]);
+    let role = o.text.split("\n\n").position(|b| b.contains("role b")).expect("role b");
+    let block = o.text.split("\n\n").skip(role).take(2).collect::<String>();
+    assert!(block.contains("s3:") && block.contains("New access"), "{}", o.text);
+    // the same index as the attachment
+    let o = plan_of("index2", &changes, &config(r#""aws_iam_policy.p","each.key""#), &[]);
+    assert!(o.text.contains("role b\n✓ No new access"), "{}", o.text);
+    assert!(o.text.contains("policy s3:"), "{}", o.text);
+}
+
+#[test]
+fn endpoint_policies_replace_what_was_there() {
+    let p = |a: &str, r: &str| {
+        doc(&format!(r#"{{"Effect":"Allow","Principal":"*","Action":"{a}","Resource":"{r}"}}"#))
+    };
+    let narrow = format!(
+        r#""vpc_endpoint_id":"vpce-1","policy":"{}""#,
+        p("s3:GetObject", "arn:aws:s3:::mine/*")
+    );
+    let wide = format!(r#""vpc_endpoint_id":"vpce-1","policy":"{}""#, p("s3:*", "*"));
+    let (old, new) = (delete(&narrow), create(&wide, ""));
+    let changes = [("aws_vpc_endpoint_policy.old", &*old), ("aws_vpc_endpoint_policy.new", &*new)];
+    let o = plan_of("vpce-rename", &changes, "", &[]);
+    assert_eq!(o.code, 1, "{}", o.text);
+    let endpoint =
+        no_op(&format!(r#""id":"vpce-1","policy":"{}""#, p("s3:GetObject", "arn:aws:s3:::mine/*")));
+    let config = r#"{"mode":"managed","type":"aws_vpc_endpoint","name":"s3","expressions":{}}"#;
+    let changes = [("aws_vpc_endpoint.s3", &*endpoint), ("aws_vpc_endpoint_policy.new", &*new)];
+    let o = plan_of("vpce-inline", &changes, config, &[]);
+    assert_eq!(o.code, 1, "{}", o.text);
+    // the first policy of an endpoint only takes away
+    let o = plan_of("vpce-first", &[("aws_vpc_endpoint_policy.new", &new)], "", &[]);
+    assert_eq!(o.code, 0, "{}", o.text);
+}
+
+#[test]
+fn more_guards_and_a_vault() {
+    for (kind, change) in [
+        ("aws_ebs_snapshot_block_public_access", delete(r#""state":"block-all-sharing""#)),
+        ("aws_ec2_image_block_public_access", delete(r#""state":"block-new-sharing""#)),
+        ("aws_emr_block_public_access_configuration", delete(r#""id":"x""#)),
+        (
+            "aws_ebs_snapshot_block_public_access",
+            update(r#""state":"block-all-sharing""#, r#""state":"unblocked""#),
+        ),
+        ("aws_backup_vault_policy", create(r#""backup_vault_name":"v""#, r#""policy":true"#)),
+    ] {
+        let o = plan_of("guards", &[(&format!("{kind}.x"), &change)], "", &[]);
+        assert_eq!(o.code, 2, "{kind}\n{}", o.text);
+    }
+    // the role comes back under another address: its lost Deny matters
+    let off = delete(r#""role":"r","policy_arn":"arn:aws:iam::aws:policy/AWSDenyAll""#);
+    let (old, new) = (delete(r#""name":"r""#), create(r#""name":"r""#, ""));
+    let changes = [
+        ("aws_iam_role.r", &*old),
+        ("module.m.aws_iam_role.r", &*new),
+        ("aws_iam_role_policy_attachment.x", &*off),
+    ];
+    let o = plan_of("role-moves", &changes, "", &[]);
+    assert!(o.code == 2 && o.text.contains("detaches"), "{}", o.text);
+}
+
+#[test]
+fn public_in_one_region_is_public() {
+    let one = r#"{"Effect":"Allow","Principal":{"AWS":"123456789012"},"Action":"s3:GetObject","Resource":"*"}"#;
+    for cond in [
+        r#"{"StringLike":{"s3:DataAccessPointArn":"arn:aws:s3:eu-west-1:*:accesspoint/*"}}"#,
+        r#"{"ArnLike":{"aws:SourceVpcArn":"arn:aws:ec2:eu-west-1:*:vpc/*"}}"#,
+        r#"{"StringLike":{"aws:userId":"*:deploy"}}"#,
+    ] {
+        let new = format!(
+            r#"{one},{{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*","Condition":{cond}}}"#
+        );
+        let o = diff_forbid("region", one, &new, "public");
+        assert_eq!(o.code, 1, "{cond}\n{}", o.text);
+    }
+}
