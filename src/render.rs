@@ -115,6 +115,7 @@ fn example(r: &Request, on_itself: bool) -> Example {
     }
 }
 
+const FUTURE_ACTIONS: &str = "Wildcards also cover actions AWS adds later";
 const NOTHING_NEW: &str = "No new access";
 
 /// Actions in `all` that have no part in `broken`
@@ -148,7 +149,7 @@ fn heading(tier: Tier, n: usize, is_check: bool, guardrail: bool) -> String {
         Tier::Real if guardrail => format!("No longer blocked by this guardrail: {n}"),
         Tier::Real => format!("New access: {n}"),
         Tier::Lifted => format!("Deny removed: {n} (opens if another policy allows it)"),
-        Tier::Future => "A wildcard also covers actions AWS adds later".into(),
+        Tier::Future => FUTURE_ACTIONS.into(),
         Tier::Unlisted => format!("Only with names or formats AWS does not list: {n}"),
     }
 }
@@ -266,6 +267,9 @@ impl Output {
             let n = plural(self.ignored, "other resource change");
             o += &st.dim(&format!("{n} did not look related to permissions.\n"));
         }
+        while o.contains("\n\n\n") {
+            o = o.replace("\n\n\n", "\n\n");
+        }
         o
     }
 
@@ -279,6 +283,11 @@ impl Output {
         for tier in TIERS {
             let fs: Vec<&Finding> = r.findings.iter().filter(|f| f.tier == tier).collect();
             if fs.is_empty() {
+                continue;
+            }
+            if tier == Tier::Future {
+                let list = self.patterns(&fs, |p| p.to_string());
+                *o += &format!("{} {list}\n\n", st.yellow(&format!("● {FUTURE_ACTIONS}:")));
                 continue;
             }
             let n = fs.iter().map(|f| f.actions.len()).sum();
@@ -326,6 +335,20 @@ impl Output {
             }
             *o += "\n";
         }
+    }
+
+    /// `s3:Get*, s3:Put* and 3 more`
+    fn patterns(&self, fs: &[&Finding], show: impl Fn(&str) -> String) -> String {
+        let all: Vec<String> = fs
+            .iter()
+            .flat_map(|f| &f.actions)
+            .map(|a| {
+                show(&clean(&a.0.replace(&format!("{FUTURE}:{FUTURE}"), "*").replace(FUTURE, "*")))
+            })
+            .collect();
+        let more = all.len().saturating_sub(self.max);
+        let list = all[..all.len() - more].join(", ");
+        if more > 0 { format!("{list} and {more} more") } else { list }
     }
 
     /// Undecided actions, one line per reason
@@ -415,6 +438,10 @@ impl Output {
         for tier in TIERS {
             let fs: Vec<&Finding> = r.findings.iter().filter(|f| f.tier == tier).collect();
             if fs.is_empty() {
+                continue;
+            }
+            if tier == Tier::Future {
+                *o += &format!("{FUTURE_ACTIONS}: {}\n\n", self.patterns(&fs, code));
                 continue;
             }
             let n = fs.iter().map(|f| f.actions.len()).sum();

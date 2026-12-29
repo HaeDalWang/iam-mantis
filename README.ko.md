@@ -23,6 +23,8 @@ $ iam-mantis diff old.json new.json
   example  s3:DeleteObject on arn:aws:s3:::acme-reports/x
   allowed  new:Reports
   before   no statement allowed it
+
+● Wildcards also cover actions AWS adds later: s3:*Object
 ```
 
 삭제까지 열렸습니다. 글자 비교는 어떤 글자가 바뀌었는지만 알려 줍니다. 무엇이 허용되는지는 와일드카드, `NotAction`, 조건, 변수, 다른 Deny까지 함께 따져야 나옵니다.

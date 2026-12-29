@@ -45,7 +45,7 @@ There are limits on the number of steps and automaton states. Reaching one means
 |---|---|
 | New access | action, ARN format and condition keys all fit the AWS catalog |
 | Deny removed | this policy never allowed it, but its Deny is gone. Opens if another policy allows it |
-| A wildcard also covers actions AWS adds later | `s3:Get*` will match actions that do not exist yet |
+| Wildcards also cover actions AWS adds later | `s3:Get*` will match actions that do not exist yet |
 | Only with names or formats AWS does not list | probably cannot happen, shown to be safe |
 
 ## Terraform plans

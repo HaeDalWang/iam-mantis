@@ -28,6 +28,8 @@ $ iam-mantis diff old.json new.json
   example  s3:DeleteObject on arn:aws:s3:::acme-reports/x
   allowed  new:Reports
   before   no statement allowed it
+
+● Wildcards also cover actions AWS adds later: s3:*Object
 ```
 
 A text diff shows which characters changed. What they allow depends on wildcards, `NotAction`, conditions, variables and every Deny in the policy. Reviewers work that out in their heads, or they do not.
@@ -47,7 +49,7 @@ $ terraform show -json tfplan | iam-mantis plan - --forbid public --forbid secre
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/plan-dark.png">
-  <img src="assets/plan-light.png" alt="iam-mantis finds that every GitHub repository can assume the deploy role, and that ReadOnlyAccess lets the audit role read SSM parameters. Three other changes are fine.">
+  <img src="assets/plan-light.png" alt="iam-mantis finds that every GitHub repository can assume the deploy role, and that ReadOnlyAccess lets the audit role read SSM parameters. The other four changes break no rule.">
 </picture>
 
 This is the real output for [examples/terraform](examples/terraform/main.tf). One trust policy lost its condition on the repository, so any repository on GitHub could deploy. And `ReadOnlyAccess` can read parameter values, `SecureString` included if the key allows it.
