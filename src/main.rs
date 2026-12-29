@@ -41,6 +41,7 @@ Options:
   --forbid <rule>   fail only if something forbidden opens. A policy file with Deny statements, or
                     secrets | escalation | public | data-read. Repeatable.
   --with <policy>   an SCP or permissions boundary that applies before and after. Repeatable.
+  --managed <dir>   plan only: AWS managed policies, one file each, named like the policy
   --format <f>      text (default), markdown or json
   --all             list every action name
   -V, --version
@@ -64,14 +65,18 @@ Finds requests the new policy allows and the old one does not.
     (
         "plan",
         "\
-iam-mantis plan <plan.json> [--forbid <rule>] [--with <policy>] [--format <f>] [--all]
+iam-mantis plan <plan.json> [--forbid <rule>] [--with <policy>] [--managed <dir>] [--format <f>] [--all]
 
 Compares every IAM, trust and resource policy a Terraform or OpenTofu plan changes.
 Permission changes it cannot judge are listed, and make the exit code 2.
 
   terraform plan -out tfplan
   terraform show -json tfplan | iam-mantis plan -
-  terraform show -json tfplan | iam-mantis plan - --forbid escalation --forbid public",
+  terraform show -json tfplan | iam-mantis plan - --forbid escalation --forbid public
+
+A plan names the AWS managed policies it attaches but does not contain them. Only
+AdministratorAccess is known without help. For the others, point --managed at a folder with one
+file per policy, for example the \"policies\" folder of https://github.com/zoph-io/IAMTrail.",
     ),
     (
         "check",
@@ -193,6 +198,24 @@ impl Options {
     }
 }
 
+/// The content of an AWS managed policy: from the `--managed` folder, where the file is named like
+/// the policy, with or without `.json`.
+fn aws_managed(arn: &str, folder: Option<&str>) -> Option<String> {
+    let name = arn.strip_prefix("arn:aws:iam::aws:policy/")?.rsplit('/').next()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "+=,.@_-".contains(c);
+    if name.starts_with('.') || !name.chars().all(plain) {
+        return None;
+    }
+    let file = |n: String| std::fs::read_to_string(Path::new(folder?).join(n)).ok();
+    file(format!("{name}.json")).or_else(|| file(name.into())).or_else(|| {
+        // the one policy whose content is common knowledge
+        (name == "AdministratorAccess").then(|| {
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#
+                .into()
+        })
+    })
+}
+
 /// Keeps the exit code meaningful when the output is cut off by `| head`.
 fn say(s: &str) {
     let _ = std::io::stdout().write_all(s.as_bytes());
@@ -202,6 +225,7 @@ fn real_main() -> Res<u8> {
     let mut pos = Vec::new();
     let mut opt = Options { limits: vec![], rules: vec![] };
     let (mut all, mut format, mut want_help) = (false, "text".to_string(), false);
+    let mut folder: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -230,6 +254,13 @@ fn real_main() -> Res<u8> {
                         Rule::File(stmts)
                     }
                 });
+            }
+            "--managed" => {
+                let f = next()?;
+                if !Path::new(&f).is_dir() {
+                    return Err(format!("--managed {f}: not a folder"));
+                }
+                folder = Some(f);
             }
             "--format" => {
                 format = next()?;
@@ -304,7 +335,7 @@ fn real_main() -> Res<u8> {
             out.items.push(Item { broken: Some(r), on_itself, ..Default::default() });
         }
         ["plan", file] => {
-            let plan = plan::read(&read(file)?)?;
+            let plan = plan::read(&read(file)?, |arn| aws_managed(arn, folder.as_deref()))?;
             out.ignored = plan.ignored;
             out.skipped = plan.skipped;
             for c in plan.changes {

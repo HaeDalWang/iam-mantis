@@ -4,7 +4,7 @@ use crate::eval::{ANONYMOUS, Request};
 use crate::glob::is_symbol;
 use crate::report::{ELSEWHERE, FUTURE, Finding, Report, Tier, severity, severity_name};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One comparison: a pair of files, or one role, bucket or policy of a plan.
 #[derive(Default)]
@@ -115,6 +115,16 @@ fn example(r: &Request, on_itself: bool) -> Example {
     }
 }
 
+const NOTHING_NEW: &str = "No new access";
+
+/// Actions in `all` that have no part in `broken`
+fn others(all: &Report, broken: &Report) -> usize {
+    let names = |r: &Report| -> BTreeSet<String> {
+        r.findings.iter().flat_map(|f| f.actions.iter().map(|a| a.0.clone())).collect()
+    };
+    names(all).difference(&names(broken)).count()
+}
+
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
@@ -197,7 +207,7 @@ impl Output {
     }
 
     fn nothing(&self) -> &'static str {
-        if self.is_check { "Nothing forbidden is allowed" } else { "No new access" }
+        if self.is_check { "Nothing forbidden is allowed" } else { NOTHING_NEW }
     }
 
     pub fn text(&self, st: &Style) -> String {
@@ -209,27 +219,28 @@ impl Output {
                 let new = if i.created { "  (new)" } else { "" };
                 o += &format!("{}{}\n", st.bold(&clean(&i.title)), st.dim(&clean(&(holder + new))));
             }
-            let mut rest = &i.report;
-            if let Some(b) = &i.broken {
-                if self.is_check || b.code() != 0 {
-                    rest = b;
-                }
-                if b.code() == 1 && !self.is_check {
-                    o += &format!("{}\n", st.red("✗ Breaks a --forbid rule"));
-                }
-            }
-            self.text_report(rest, i, st, &mut o);
-            if let (Some(b), false) = (&i.broken, self.is_check) {
-                let actions =
-                    |r: &Report| r.findings.iter().map(|f| f.actions.len()).sum::<usize>();
-                let (all, bad) = (actions(&i.report), actions(b));
-                if b.code() == 0 && all > 0 {
-                    o += &format!("{}\n", st.green("✓ No --forbid rule is broken"));
-                } else if all > bad && b.code() != 0 {
-                    let n = plural(all - bad, "other action");
-                    o += &st.dim(&format!(
-                        "Also new, not forbidden: {n} (run without --forbid to see them)\n"
-                    ));
+            match &i.broken {
+                None => self.text_report(&i.report, i, st, &mut o),
+                Some(b) if self.is_check => self.text_report(b, i, st, &mut o),
+                Some(b) => {
+                    let others = others(&i.report, b);
+                    let n = plural(others, "action");
+                    if b.code() != 0 {
+                        self.text_report(b, i, st, &mut o);
+                        if others > 0 {
+                            o += &st.dim(&format!(
+                                "Also new, not forbidden: {n}. Run without --forbid to see them.\n"
+                            ));
+                        }
+                    } else if others > 0 {
+                        o += &format!(
+                            "{} {}\n",
+                            st.green("✓ New access, but nothing forbidden"),
+                            st.dim(&format!("({n})"))
+                        );
+                    } else {
+                        o += &format!("{}\n", st.green(&format!("✓ {NOTHING_NEW}")));
+                    }
                 }
             }
             if let Some(n) = i.removed.filter(|n| *n > 0) {
@@ -364,15 +375,16 @@ impl Output {
                 Some(b) if self.is_check => self.markdown_report(b, i, &mut o),
                 Some(b) => {
                     if b.code() != 0 {
-                        o += "**Breaks a rule**\n\n";
                         self.markdown_report(b, i, &mut o);
                     }
-                    if i.report.code() != 0 {
-                        o += "<details><summary>All new access</summary>\n\n";
+                    let others = others(&i.report, b);
+                    if others > 0 {
+                        let n = plural(others, "action");
+                        o += &format!("<details><summary>New but not forbidden: {n}</summary>\n\n");
                         self.markdown_report(&i.report, i, &mut o);
                         o += "</details>\n\n";
-                    } else {
-                        o += "No new access.\n\n";
+                    } else if b.code() == 0 {
+                        o += &format!("{NOTHING_NEW}.\n\n");
                     }
                 }
                 None => self.markdown_report(&i.report, i, &mut o),

@@ -195,7 +195,8 @@ struct Group {
     guardrail: bool,
 }
 
-pub fn read(text: &str) -> Res<Plan> {
+/// `managed` finds the content of a policy that is not in the plan, by ARN.
+pub fn read(text: &str, managed: impl Fn(&str) -> Option<String>) -> Res<Plan> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("the plan is not JSON: {e}"))?;
     let list = v
         .get("resource_changes")
@@ -226,14 +227,15 @@ pub fn read(text: &str) -> Res<Plan> {
     }
 
     // customer managed policies in this plan, by ARN
-    let mut managed: BTreeMap<String, String> = BTreeMap::new();
+    let mut in_plan: BTreeMap<String, String> = BTreeMap::new();
     for r in resources.iter().filter(|r| r.kind == "aws_iam_policy") {
         for side in [r.before, r.after] {
             if let (Some(arn), Some(doc)) = (side["arn"].as_str(), side["policy"].as_str()) {
-                managed.insert(arn.into(), doc.into());
+                in_plan.insert(arn.into(), doc.into());
             }
         }
     }
+    let content = |arn: &str| in_plan.get(arn).cloned().or_else(|| managed(arn));
 
     let mut plan = Plan::default();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
@@ -358,14 +360,14 @@ pub fn read(text: &str) -> Res<Plan> {
             }
             let texts = |arns: &BTreeSet<String>| -> Texts {
                 let short = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
-                arns.iter().filter_map(|a| Some((short(a), managed.get(a)?.clone()))).collect()
+                arns.iter().filter_map(|a| Some((short(a), content(a)?))).collect()
             };
             both(attr, texts(&old), texts(&new), false);
             let moved = !r.before.is_null()
                 && !r.after.is_null()
                 && place(r.before, attr) != place(r.after, attr);
             let differ = if moved { &old | &new } else { &old ^ &new };
-            for arn in differ.iter().filter(|a| !managed.contains_key(*a) && !r.deleted) {
+            for arn in differ.iter().filter(|a| content(a).is_none() && !r.deleted) {
                 let verb = if new.contains(arn) { "attaches" } else { "detaches" };
                 skip(format!("{verb} {arn}, whose content is not in the plan"));
             }

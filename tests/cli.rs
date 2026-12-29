@@ -611,3 +611,27 @@ fn mistakes_on_the_command_line_are_explained() {
     assert_eq!(run(&["--version"]).code, 0);
     assert!(run(&["check", "--help"]).text.contains("escalation"));
 }
+
+#[test]
+fn attaching_aws_managed_policies() {
+    let attach = |name: &str| {
+        format!(
+            r#"{{"actions":["create"],"before":null,"after":{{"role":"r","policy_arn":"arn:aws:iam::aws:policy/{name}"}},"after_unknown":{{}}}}"#
+        )
+    };
+    let kind = "aws_iam_role_policy_attachment";
+    let o = plan("managed-admin", kind, &attach("AdministratorAccess"));
+    assert!(o.code == 1 && o.text.contains("AdministratorAccess:#1"), "{}", o.text);
+    assert_eq!(plan("managed", kind, &attach("job-function/Queue")).code, 2);
+
+    let d = dir("managed");
+    let doc = policy(r#"{"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*"}"#);
+    std::fs::write(d.join("Queue"), format!(r#"{{"PolicyVersion":{{"Document":{doc}}}}}"#))
+        .unwrap();
+    let (file, folder) = (d.join("plan.json"), d.to_str().unwrap());
+    let o = run(&["plan", file.to_str().unwrap(), "--managed", folder]);
+    assert!(o.code == 1 && o.text.contains("sqs:SendMessage"), "{}", o.text);
+    // the name comes from the plan: it must not reach other files
+    std::fs::write(d.join("secret.json"), &doc).unwrap();
+    assert_eq!(plan("managed", kind, &attach("..%2fsecret")).code, 2);
+}
