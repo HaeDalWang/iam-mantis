@@ -1,0 +1,36 @@
+# Uses the published action the way a reader of the README would.
+name: Released action
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [action.yml, .github/action.sh, .github/workflows/released-action.yml]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  plan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: mantis
+        continue-on-error: true
+        uses: HaeDalWang/iam-mantis@v0.1.0
+        with:
+          plan: examples/terraform/plan.json
+          forbid: |
+            public
+            escalation
+          comment: ${{ matrix.os == 'ubuntu-latest' }}
+      - name: The example breaks a rule, so the step must have failed with exit code 1
+        shell: bash
+        run: test "$OUTCOME" = failure && test "$CODE" = 1
+        env:
+          OUTCOME: ${{ steps.mantis.outcome }}
+          CODE: ${{ steps.mantis.outputs.exit-code }}
