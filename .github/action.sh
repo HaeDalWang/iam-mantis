@@ -44,8 +44,9 @@ if [[ $COMMENT == true && -n $PULL_REQUEST ]]; then
   if [[ $(wc -c <"$report") -gt 60000 ]]; then
     printf '\n</details>\n\nCut off here. The step summary has the full report.\n' >>"$body"
   fi
-  id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/comments" --paginate \
-    --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+  ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/comments" --paginate \
+    --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id")
+  id=${ids%%$'\n'*}
   if [[ -n $id ]]; then
     gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body"
   else

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>iam-mantis 작동 원리</title>
+<style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      :root {
+        --paper: #f5f5f5;
+        --ink: #2d3142;
+        --muted: #4f5d75;
+        --accent: #bf4520;
+        --line: rgba(45, 49, 66, 0.25);
+        --card: #ffffff;
+        --sans: "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+        --mono: ui-monospace, "SF Mono", Menlo, monospace;
+      }
+      body {
+        font-family: var(--sans);
+        background: var(--paper);
+        color: var(--ink);
+        line-height: 1.65;
+        padding: 2.5rem 1rem;
+      }
+      main {
+        max-width: 1000px;
+        margin: 0 auto;
+      }
+      .eyebrow {
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      h1 {
+        font-size: 1.9rem;
+        font-weight: 600;
+        margin: 0.3rem 0 0.6rem;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        font-size: 1.15rem;
+        margin: 2.4rem 0 0.8rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--line);
+      }
+      h2 .n {
+        font-family: var(--mono);
+        color: var(--accent);
+        margin-right: 0.4rem;
+      }
+      p,
+      li {
+        font-size: 0.95rem;
+      }
+      .lead {
+        font-size: 1.05rem;
+        max-width: 70ch;
+      }
+      code {
+        font-family: var(--mono);
+        font-size: 0.85em;
+        background: rgba(45, 49, 66, 0.06);
+        padding: 0.05em 0.3em;
+        border-radius: 3px;
+      }
+      .pitch {
+        background: var(--card);
+        border-left: 3px solid var(--accent);
+        padding: 1rem 1.2rem;
+        margin: 1.2rem 0;
+        border-radius: 4px;
+      }
+      .pitch ol {
+        padding-left: 1.2rem;
+      }
+      .diagram {
+        overflow-x: auto;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0.5rem;
+      }
+      .diagram svg {
+        display: block;
+        width: 100%;
+        min-width: 900px;
+      }
+      .scroll-hint {
+        display: none;
+        font-size: 0.8rem;
+        color: var(--muted);
+        margin-top: 0.4rem;
+      }
+      @media (max-width: 700px) {
+        .scroll-hint {
+          display: block;
+        }
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: var(--card);
+        font-size: 0.9rem;
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        padding: 0.55rem 0.7rem;
+        border-bottom: 1px solid var(--line);
+      }
+      th {
+        font-size: 0.8rem;
+        color: var(--muted);
+        font-weight: 600;
+        background: rgba(45, 49, 66, 0.03);
+      }
+      .tablewrap {
+        overflow-x: auto;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      pre {
+        font-family: var(--mono);
+        font-size: 0.8rem;
+        background: #2d3142;
+        color: #f5f5f5;
+        padding: 0.7rem 0.9rem;
+        border-radius: 6px;
+        overflow-x: auto;
+        margin: 0.5rem 0;
+        line-height: 1.5;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 1rem 1.2rem;
+        margin: 0.9rem 0;
+      }
+      .card h3 {
+        font-size: 1rem;
+        margin-bottom: 0.3rem;
+      }
+      .card p {
+        margin: 0.4rem 0;
+      }
+      .card .src {
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+      .q li {
+        margin: 0.35rem 0;
+      }
+    </style></head><body><main>
+<p class="eyebrow">iam-mantis · 작동 원리 한 장 · 2026-12-29 기준</p>
+<h1>iam-mantis는 "새로 열리는 접근"을 어떻게 찾나</h1>
+<p class="lead">정책 두 개(역할 권한, 신뢰 정책, 버킷 정책)나 Terraform plan을 주면, 새 정책에서만 가능한 요청을 하나 만들어 보여 준다.</p>
+<div class="pitch"><b>30초 설명 (남에게 이렇게 말하면 된다)</b><ol>
+<li>AWS 액션 24,066개마다 "새 정책은 허용하고 옛 정책은 허용하지 않는 요청이 있나"를 묻는다.</li>
+<li>있으면 액션, ARN, 조건 값까지 채운 <b>실제 요청 예시</b>를 만들고, 따로 짠 판정기로 다시 확인한다.</li>
+<li>모든 경우를 따져서 없을 때만 "없음"이라고 하고, 다 따지지 못하면 <b>"판단 못 함"</b>이라고 한다.</li></ol></div>
+<h2><span class="n">1</span>구성도</h2><div class="diagram" role="region" aria-label="mantis 구성도. 좁은 화면에서는 가로로 스크롤" tabindex="0"><svg viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d" font-family="'Apple SD Gothic Neo','Noto Sans KR',sans-serif"><title id="t">mantis 구성도</title><desc id="d">옛 정책과 새 정책, AWS 액션 목록을 읽어 액션마다 식을 만들고, 식을 만족하는 요청을 찾은 뒤, 따로 짠 판정기로 다시 확인해 있음, 없음, 판단 못 함 중 하나로 답한다.</desc><defs><marker id="a" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="#2d3142"/></marker><marker id="r" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="#bf4520"/></marker></defs><rect width="960" height="400" fill="#fff"/><rect x="24" y="40" width="200" height="80" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="38" y="63" font-size="13" font-weight="600" fill="#2d3142">옛 정책 · 새 정책</text><text x="38" y="83" font-size="11.5" fill="#4f5d75">policy.rs가 읽는다</text><text x="38" y="100" font-size="11.5" fill="#4f5d75">모르는 요소는 오류로 거절</text><rect x="24" y="160" width="200" height="80" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="38" y="183" font-size="13" font-weight="600" fill="#2d3142">AWS 액션 목록</text><text x="38" y="203" font-size="11.5" fill="#4f5d75">catalog.json, 24,066개</text><text x="38" y="220" font-size="11.5" fill="#4f5d75">ARN 형식, 조건 키</text><rect x="280" y="90" width="200" height="100" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="294" y="113" font-size="13" font-weight="600" fill="#2d3142">식 만들기</text><text x="294" y="133" font-size="11.5" fill="#4f5d75">engine.rs</text><text x="294" y="150" font-size="11.5" fill="#4f5d75">새 정책이 허용한다</text><text x="294" y="167" font-size="11.5" fill="#4f5d75">그리고 옛 정책은 허용 안 한다</text><rect x="536" y="90" width="200" height="100" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="550" y="113" font-size="13" font-weight="600" fill="#2d3142">요청 찾기</text><text x="550" y="133" font-size="11.5" fill="#4f5d75">solve.rs + glob.rs</text><text x="550" y="150" font-size="11.5" fill="#4f5d75">누가, 무엇을, 조건 키마다</text><text x="550" y="167" font-size="11.5" fill="#4f5d75">맞는 값이 있는지 본다</text><rect x="536" y="260" width="200" height="90" rx="6" fill="#fff7f3" stroke="#bf4520"/><text x="550" y="283" font-size="13" font-weight="600" fill="#2d3142">다시 확인</text><text x="550" y="303" font-size="11.5" fill="#4f5d75">eval.rs</text><text x="550" y="320" font-size="11.5" fill="#4f5d75">코드를 따로 짠 판정기</text><rect x="780" y="40" width="156" height="62" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="794" y="63" font-size="13" font-weight="600" fill="#2d3142">없음</text><text x="794" y="83" font-size="11.5" fill="#4f5d75">종료 코드 0</text><rect x="780" y="130" width="156" height="62" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="794" y="153" font-size="13" font-weight="600" fill="#2d3142">판단 못 함</text><text x="794" y="173" font-size="11.5" fill="#4f5d75">종료 코드 2</text><rect x="780" y="274" width="156" height="62" rx="6" fill="#f5f5f5" stroke="#4f5d75"/><text x="794" y="297" font-size="13" font-weight="600" fill="#2d3142">있음 + 예시</text><text x="794" y="317" font-size="11.5" fill="#4f5d75">종료 코드 1</text><path d="M224 80 L276 115" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#a)"/><path d="M224 200 L276 165" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#a)"/><path d="M480 140 L532 140" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#a)"/><path d="M736 120 L776 75" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#a)"/><path d="M736 150 L776 160" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#a)"/><path d="M636 190 L636 256" stroke="#bf4520" stroke-width="1.6" fill="none" marker-end="url(#r)"/><path d="M736 305 L776 305" stroke="#bf4520" stroke-width="1.6" fill="none" marker-end="url(#r)"/><circle cx="280" cy="90" r="10" fill="#bf4520"/><text x="280" y="94" font-size="11.5" font-weight="700" text-anchor="middle" fill="#fff">1</text><circle cx="536" cy="90" r="10" fill="#bf4520"/><text x="536" y="94" font-size="11.5" font-weight="700" text-anchor="middle" fill="#fff">2</text><circle cx="536" cy="260" r="10" fill="#bf4520"/><text x="536" y="264" font-size="11.5" font-weight="700" text-anchor="middle" fill="#fff">3</text><text x="650" y="228" font-size="11.5" fill="#bf4520">찾았으면</text><text x="742" y="100" font-size="11" fill="#4f5d75"></text></svg></div><p class="scroll-hint">옆으로 밀어서 보기</p>
+<h2><span class="n">2</span>결정마다 한 장</h2><div class="card"><h3>① 글자 비교로 보면 안 되나?</h3><pre>- "Action": ["s3:GetObject"]
++ "Action": ["s3:GetObject", "s3:*Object"]</pre><p>글자는 한 단어 늘었다. 가능한 요청은 <code>s3:DeleteObject</code>까지 네 개가 늘었다.</p><pre>글자가 달라도 뜻이 같으면 → "없음"   (문장을 둘로 나눠 쓴 경우)
+글자가 비슷해도 뜻이 다르면 → 예시    (위의 경우)</pre><p class="src">근거: <code>tests/cli.rs</code>의 <code>rewriting_without_change_is_equal</code>, <code>plan_shows_what_an_update_opens</code></p></div><div class="card"><h3>② 와일드카드가 겹칠 때 "없음"을 어떻게 아나?</h3><pre>새 정책 허용: arn:aws:s3:::a*
+옛 정책 허용: arn:aws:s3:::a   와   arn:aws:s3:::a?*</pre><p>모든 패턴에 글자를 하나씩 동시에 넣어 본다. 각 패턴이 어디까지 맞았는지가 "상태"다. 패턴에 없는 글자는 종류마다 하나만 넣어 봐도 된다.</p><pre>새것만 맞는 상태에 닿으면 → 그때까지 넣은 글자가 예시다
+갈 수 있는 상태를 다 봤는데 없으면 → 정말 없다
+상태가 10만 개를 넘으면 → "판단 못 함"</pre><p class="src">근거: <code>src/glob.rs</code>의 <code>shortest</code></p></div><div class="card"><h3>③ <code>${aws:username}</code>은 값을 모르는데?</h3><pre>"Resource": "arn:aws:s3:::home/${aws:username}/*"</pre><pre>1. 어떤 정책 글자와도 안 겹치는 가상 글자를 넣어 본다
+2. "아무 값이나 된다"로 풀어 본다 → 이래도 안 되면 "없음"
+3. 되면, 정책에 적힌 값(bob)과 "값 없음"을 차례로 넣어 본다 → 되면 예시
+4. 그래도 못 찾으면 "판단 못 함"</pre><p>"값 없음"이 중요하다. 역할로 접근하면 <code>aws:username</code>이 없다. 그때 이 변수를 쓴 <code>Deny + NotResource</code>가 어떻게 되는지는 AWS 문서의 두 문장이 엇갈린다.</p><pre>"causes the statement to be invalid"  → 거부가 사라진다
+"will not match any resource"         → 전부 거부한다
+두 해석 모두에서 열리면 "있음", 한쪽에서만 열리면 "판단 못 함"</pre><p class="src">근거: <code>src/engine.rs</code>의 <code>ask</code>, <code>src/eval.rs</code>의 <code>NullRule</code>, IAM 사용 설명서 "정책 변수"</p></div><div class="card"><h3>④ Deny만 지웠는데 왜 "거부가 풀림"이 따로 나오나?</h3><pre>- { "Effect": "Deny", "Action": "s3:DeleteBucket", "Resource": "*" }</pre><p>이 정책만 보면 허용하는 문장이 없으니 "새 허용"은 0이다. 하지만 같은 역할에 붙은 다른 정책이 <code>s3:*</code>를 허용하고 있었다면 삭제가 열린다.</p><pre>규칙: 준 정책만으로 판단한다
+예외: 옛 정책에 Deny가 있으면 "다른 정책이 전부 허용한다"고 가정하고 Deny만 한 번 더 비교한다</pre><p class="src">근거: <code>src/report.rs</code>의 <code>compare</code>. 처음에는 없었고 검토에서 나왔다</p></div><div class="card"><h3>⑤ 틀린 답을 하지 않는지는 어떻게 아나?</h3><pre>"있음"이 틀리는 경우 → 예시를 eval.rs로 다시 판정한다. 어긋나면 "내부 오류"로 멈춘다
+"없음"이 틀리는 경우 → fuzz.rs가 작은 세계의 요청을 전부 넣어 보고, 하나라도 열리면 실패한다</pre><p>판정기 자체가 AWS와 다를 수 있다. 그래서 남이 만든 판정기(iam-simulate)와도 23,767건을 대조했다. 실제 AWS와는 대조하지 않았다.</p><p class="src">근거: <code>src/eval.rs</code>, <code>src/fuzz.rs</code>, <code>docs/ARCHITECTURE.md</code>의 검증 표</p></div><div class="card"><h3>⑥ Terraform plan은 무엇을 기준으로 비교하나?</h3><pre>- resource "aws_iam_role_policy" "worker"        { role = "worker" ... }
++ resource "aws_iam_role_policy" "queue_worker"  { role = "worker" ... }</pre><p>Terraform에게는 하나를 지우고 하나를 만드는 변경이다. <code>worker</code> 역할에게는 바뀐 것이 없다. 그래서 리소스 이름이 아니라 <b>정책이 붙은 대상</b>(역할, 버킷)으로 묶어 비교한다.</p><pre>같은 역할의 정책끼리 옮긴 문장   → "없음"
+계정이 둘일 수 있으면(provider 둘) → 이름이 같아도 따로 비교한다
+apply 뒤에야 정해지는 값          → "직접 확인할 것" 목록, 종료 코드 2</pre><p class="src">근거: <code>src/plan.rs</code>의 <code>place</code>, <code>providers</code>, <code>pending</code></p></div>
+<div class="card"><h3>⑦ 신뢰 정책과 버킷 정책에서 "누가"는 어떻게 다루나?</h3><pre>"Principal": { "Federated": "...token.actions.githubusercontent.com" }
+"Condition": { ... "sub": "repo:acme/shop:*" }   ← 이 줄이 사라지면</pre><p>요청하는 쪽을 넷으로 나눠 각각 풀어 본다: 로그인 안 한 사람, AWS 역할·사용자, AWS 서비스, 외부 로그인(GitHub 등). 넷은 실을 수 있는 조건 키가 다르다.</p><pre>aws:SourceArn         → 서비스가 보낸 요청에만 있다
+aws:PrincipalOrgID    → 로그인한 역할·사용자에게만 있다
+aws:PrincipalAccount  → 요청한 역할의 계정과 반드시 같아야 한다</pre><p class="src">근거: <code>src/solve.rs</code>의 <code>Caller</code>, <code>about_principal</code></p></div>
+<div class="card"><h3>⑧ 새 접근이 있다고 무조건 PR을 막나?</h3><pre>iam-mantis plan plan.json                    → 새 접근이 하나라도 있으면 종료 코드 1
+iam-mantis plan plan.json --forbid public    → 모르는 사람에게 열릴 때만 종료 코드 1</pre><p>권한을 늘리는 PR은 대부분 정상이다. 매번 막으면 사람들이 검사를 끈다. 그래서 막을 것만 <code>--forbid</code>로 고르고, 나머지는 보여 주기만 한다.</p><p class="src">근거: <code>src/rules.rs</code>, <code>src/rules/*.json</code></p></div>
+<h2><span class="n">3</span>고장 나면 여기부터</h2>
+<div class="card"><h3>"internal error, please report"</h3><p>탐색기와 판정기가 IAM 규칙을 다르게 이해했다. 메시지에 나온 요청을 <code>src/eval.rs</code>의 <code>holds</code>, <code>arn_glob</code>과 <code>src/solve.rs</code>의 <code>key</code>, <code>principal_needs</code>에 넣어 어디서 갈리는지 본다.</p></div>
+<div class="card"><h3>있어야 할 액션이 안 나온다</h3><p><code>--format json</code> 출력의 <code>tier</code>를 본다. <code>unlisted</code>면 카탈로그의 ARN 형식이나 조건 키가 실제와 다른 것이다. <code>catalog/build.sh</code>로 갱신하고, 그래도 같으면 <code>src/catalog.rs</code>의 <code>format_pattern</code>을 본다.</p></div>
+<div class="card"><h3>몇 초 넘게 걸린다</h3><p>문장이 100개가 넘고 와일드카드 ARN과 변수가 많은 정책이다. 시간은 거의 <code>src/glob.rs</code>의 <code>shortest</code>에서 쓴다.</p></div>
+<h2><span class="n">4</span>설명할 수 있나 (스스로 답해 보기)</h2>
+<div class="card q"><ol><li>글자 비교 대신 이 도구를 써야 하는 예를 하나 들 수 있나?</li><li>"없음"과 "판단 못 함"은 무엇이 다른가? CI에서는 어느 쪽을 통과시키나?</li><li><code>Deny + NotResource + ${aws:username}</code> 정책에 역할로 접근하면 왜 "판단 못 함"이 나올 수 있나?</li><li>Deny를 지운 변경을 이 정책만 보고 판단하면 무엇을 놓치나?</li><li>Terraform 리소스 이름만 바꿨는데 "없음"이 나오는 이유는?</li><li>이 도구가 "있음"이라고 했는데 실제 AWS에서는 안 될 수 있는 경우는?</li></ol></div>
+</main></body></html>
