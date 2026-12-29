@@ -35,7 +35,7 @@ jobs:
       - run: cargo build --release --locked --target "$TARGET"
       - run: |
           mkdir out
-          cp "target/$TARGET/release/iam-mantis"* README.md LICENSE-MIT LICENSE-APACHE out/
+          cp "target/$TARGET/release/iam-mantis"* README.md LICENSE-MIT LICENSE-APACHE LICENSES-THIRD-PARTY.txt out/
           rm -f out/*.d out/*.pdb
           name=iam-mantis-$TARGET.tar.gz
           tar -czf "$name" -C out .
