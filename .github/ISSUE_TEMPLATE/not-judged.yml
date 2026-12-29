@@ -1,0 +1,17 @@
+name: Not judged
+description: Something is listed under "check by hand" or "undecided" that could be judged
+labels: [coverage]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Which resource type or policy element?
+      description: Paste the line from the output and, if you can, the Terraform block without real names
+    validations:
+      required: true
+  - type: textarea
+    id: often
+    attributes:
+      label: How often do you meet it?
+    validations:
+      required: false

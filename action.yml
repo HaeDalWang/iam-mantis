@@ -1,0 +1,51 @@
+name: iam-mantis
+description: Shows what a Terraform plan newly allows in AWS, with a request that proves it. No AWS credentials.
+author: HaeDalWang
+branding:
+  icon: eye
+  color: gray-dark
+inputs:
+  plan:
+    description: Output of `terraform show -json`. The path to a file.
+    required: true
+  forbid:
+    description: >-
+      Fail only if one of these opens: secrets, escalation, public, data-read, or a path to a policy
+      of Deny statements. One per line. Without it, any new access fails the step.
+  with:
+    description: SCPs or permissions boundaries that apply before and after. One path per line.
+  managed:
+    description: Folder with AWS managed policies, one file per policy, named like the policy.
+  comment:
+    description: Keep one comment on the pull request up to date. Needs `pull-requests: write`.
+    default: "false"
+  fail-on-undecided:
+    description: Also fail when something could not be judged.
+    default: "true"
+  version:
+    description: Release of iam-mantis to download.
+    default: 0.1.0
+  token:
+    description: Used to download the release and to write the comment.
+    default: ${{ github.token }}
+outputs:
+  exit-code:
+    description: 0 nothing opened, 1 something opened, 2 undecided
+    value: ${{ steps.run.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/.github/action.sh"'
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PLAN: ${{ inputs.plan }}
+        FORBID: ${{ inputs.forbid }}
+        WITH: ${{ inputs.with }}
+        MANAGED: ${{ inputs.managed }}
+        COMMENT: ${{ inputs.comment }}
+        FAIL_ON_UNDECIDED: ${{ inputs.fail-on-undecided }}
+        VERSION: ${{ inputs.version }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}
+        ACTION_REPOSITORY: ${{ github.action_repository || github.repository }}

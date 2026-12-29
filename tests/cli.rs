@@ -635,3 +635,14 @@ fn attaching_aws_managed_policies() {
     std::fs::write(d.join("secret.json"), &doc).unwrap();
     assert_eq!(plan("managed", kind, &attach("..%2fsecret")).code, 2);
 }
+
+#[test]
+fn a_removed_deny_only_counts_when_it_is_forbidden() {
+    let both = format!(
+        r#"{DENY},{{"Effect":"Deny","Action":"secretsmanager:GetSecretValue","Resource":"*"}}"#
+    );
+    assert_eq!(diff_forbid("lift-rule", &both, DENY, "secrets").code, 1);
+    let other = r#"{"Effect":"Deny","Action":"sqs:DeleteQueue","Resource":"*"}"#;
+    let o = diff_forbid("lift-rule2", &format!("{DENY},{other}"), DENY, "secrets");
+    assert!(o.code == 0 && o.text.contains("nothing forbidden"), "{}", o.text);
+}
