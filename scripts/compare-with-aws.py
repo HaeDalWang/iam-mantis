@@ -53,11 +53,22 @@ def main():
     # a few at a time: IAM throttles
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for case, got in zip(cases, pool.map(ask_aws, cases)):
-            count["agree" if got == case["want"] else "error" if got.startswith("error") else "DIFFER"] += 1
-            if got != case["want"]:
+            # "want" and "want_if_invalid" are the two readings of a contradiction in the AWS docs,
+            # see "Where AWS is ambiguous" in docs/ARCHITECTURE.md
+            both = case["want"] == case["want_if_invalid"]
+            if got.startswith("error"):
+                result = "error"
+            elif got == case["want"]:
+                result = "agree" if both else "agree with 'matches no resource'"
+            elif got == case["want_if_invalid"]:
+                result = "agree with 'statement is invalid'"
+            else:
+                result = "DIFFER"
+            count[result] += 1
+            if result in ("error", "DIFFER"):
                 print(json.dumps({"aws": got, **case}))
     print(dict(count))
-    sys.exit(count["agree"] != len(cases))
+    sys.exit(bool(count["DIFFER"] or count["error"]))
 
 
 if __name__ == "__main__":

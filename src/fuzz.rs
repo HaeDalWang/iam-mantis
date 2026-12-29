@@ -84,7 +84,8 @@ fn condition(r: &mut Rng) -> (String, Value) {
         }
         _ => {
             let op = *r.pick(&["IpAddress", "NotIpAddress"]);
-            let nets = ["10.0.0.0/8", "10.0.0.0/9", "10.1.0.0/16", "0.0.0.0/0", "10.1.2.3"];
+            let nets =
+                ["52.0.0.0/8", "52.0.0.0/9", "52.1.0.0/16", "0.0.0.0/0", "52.1.2.3", "10.0.0.0/8"];
             (format!("{op}{ie}"), json!({"aws:SourceIp": r.some(2, |r| r.pick(&nets).to_string())}))
         }
     }
@@ -259,7 +260,7 @@ impl World {
             ("aws:multifactorauthage", one(&["0", "1", "2", "3", "4"])),
             (
                 "aws:sourceip",
-                one(&["10.0.0.1", "10.1.0.1", "10.1.2.3", "10.128.0.0", "9.9.9.9", "::1"]),
+                one(&["52.0.0.1", "52.1.0.1", "52.1.2.3", "52.128.0.0", "9.9.9.9", "::1"]),
             ),
         ];
         let text = text.to_lowercase();
@@ -402,12 +403,13 @@ fn dump_cases() {
             let mut req = world.get(r.below(world.len()));
             // iam-simulate only accepts object ARNs of the form bucket/key
             req.resource = req.resource.replace(":::", ":::a/");
-            let v = match decide(&layers, &req, NullRule::Invalid) {
+            let verdict = |rule| match decide(&layers, &req, rule) {
                 Verdict::Allowed(_) => "Allowed",
                 Verdict::Denied(_) => "ExplicitlyDenied",
                 Verdict::Silent => "ImplicitlyDenied",
             };
-            out += &json!({"policy": p, "resource": req.resource, "who": req.principal, "ctx": req.ctx, "want": v})
+            let (v, other) = (verdict(NullRule::Applies), verdict(NullRule::Invalid));
+            out += &json!({"policy": p, "resource": req.resource, "who": req.principal, "ctx": req.ctx, "want": v, "want_if_invalid": other})
                 .to_string()
                 .replace('\u{E000}', "u");
             out.push('\n');

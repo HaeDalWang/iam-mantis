@@ -300,8 +300,12 @@ fn empty_string_and_ip_range_edges() {
         1
     );
     let ip = |n: &str| list(&format!(r#"{{"IpAddress":{{"aws:SourceIp":"{n}"}}}}"#));
-    let o = diff("ip", &ip("10.0.0.0/9"), &ip("10.0.0.0/8"));
-    assert!(o.code == 1 && o.text.contains("10.128.0.0"), "{}", o.text);
+    let o = diff("ip", &ip("52.0.0.0/9"), &ip("52.0.0.0/8"));
+    assert!(o.code == 1 && o.text.contains("52.128.0.0"), "{}", o.text);
+    // aws:SourceIp is never a private address, but it can be missing
+    assert_eq!(diff("ip-private", &ip("52.0.0.0/8"), &ip("10.0.0.0/8")).code, 0);
+    let or_missing = ip("52.0.0.0/8").replace("IpAddress", "IpAddressIfExists");
+    assert_eq!(diff("ip-missing", &ip("52.0.0.0/8"), &or_missing).code, 1);
 }
 
 #[test]
@@ -1080,4 +1084,19 @@ fn public_in_one_region_is_public() {
         let o = diff_forbid("region", one, &new, "public");
         assert_eq!(o.code, 1, "{cond}\n{}", o.text);
     }
+}
+
+#[test]
+fn what_the_docs_do_not_say_about_services() {
+    let svc = |cond: &str| {
+        format!(
+            r#"{{"Effect":"Allow","Principal":{{"Service":"x.amazonaws.com"}},"Action":"s3:GetObject","Resource":"*","Condition":{cond}}}"#
+        )
+    };
+    let old = r#"{"Effect":"Allow","Principal":{"AWS":"111111111111"},"Action":"s3:GetObject","Resource":"*"}"#;
+    let present = svc(r#"{"Null":{"aws:PrincipalArn":"false"}}"#);
+    let o = diff("svc-null", old, &format!("{old},{present}"));
+    assert!(o.code == 2 && o.text.contains("do not say"), "{}", o.text);
+    let named = svc(r#"{"StringEquals":{"aws:PrincipalAccount":"222222222222"}}"#);
+    assert_eq!(diff("svc-named", old, &format!("{old},{named}")).code, 0);
 }

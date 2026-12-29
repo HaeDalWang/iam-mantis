@@ -4,7 +4,7 @@ Ordered by how much each item would change whether you can rely on the answer. N
 
 ## Next
 
-- **Compare with live AWS.** `scripts/compare-with-aws.py` against the policy simulator, and the four cases in [COMPARISON.md](COMPARISON.md) against `CheckNoNewAccess`. Until this is done the version stays below 1.0.
+- **Compare more services with live AWS.** So far only random S3 policies were compared. Until that is wider, the version stays below 1.0.
 - **Resolve references in Terraform plans** that are known only after apply, such as a bucket ARN inside a policy. A stand-in ARN would turn many "check by hand" lines into answers.
 - **Identity and resource policies together**, for requests inside one account.
 

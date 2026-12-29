@@ -32,7 +32,7 @@ Actions that are covered by the same statements and have the same resource types
 The solver tries truth values for the facts and checks after each step that they are possible together. The resource, the principal and each condition key are independent, so each is checked alone:
 
 - **Strings** (ARNs, tags, `StringLike`): "matches these patterns, not those" is run as an automaton over all patterns at once, breadth first. The first string found is also the shortest. If there is none, that is a proof, not a guess.
-- **Numbers, dates, IP addresses**: only values next to a boundary matter.
+- **Numbers, dates, IP addresses**: only values next to a boundary matter. `aws:SourceIp` is never a private address.
 - **Missing keys**: every key can also be absent, unless AWS documents that it is always there. This matters for `IfExists`, `Null`, negated operators and `ForAllValues`.
 - **Policy variables** like `${aws:username}`: tried with a stand-in, with values from conditions on the same key, and with none. If only "it could be anything" leads to an answer, the result is undecided.
 - **Principals**: a caller is anonymous, an AWS role or user, a service, or a federated identity. Each can send different condition keys. `aws:PrincipalArn` and `aws:PrincipalAccount` follow from the principal.
@@ -62,7 +62,7 @@ SCPs and VPC endpoint policies grant nothing themselves. A change that widens on
 
 ## Where AWS is ambiguous
 
-The IAM documentation says two different things about a `NotResource` with a variable that has no value: that the statement is invalid, and that it matches no resource. iam-mantis solves for both. If they disagree, the answer is undecided.
+The IAM documentation says two different things about a `NotResource` with a variable that has no value: that the statement is invalid, and that it matches no resource. iam-mantis solves for both. If they disagree, the answer is undecided. The policy simulator follows the second reading in all 35 cases we tried, but it is not the documentation.
 
 ## How we know it is right
 
@@ -70,12 +70,21 @@ Every example is checked by `eval.rs`, which shares no logic with the solver. If
 
 | Check | Result for 0.1.0 |
 |---|---|
-| Random policy pairs in a small world, compared with trying every request (`cargo test brute_force`, half of them resource policies) | 64,000 pairs, no missed request: 38,035 open something, 25,568 open nothing, 397 undecided |
-| The same evaluator against [iam-simulate](https://github.com/cloud-copilot/iam-simulate), an independent open source implementation | 23,721 requests, 23,617 agree. The other 104 come down to four differences in IP ranges of `/0`, IPv6 against IPv4 ranges, negated operators with an empty variable, and `ForAnyValue...IfExists` |
+| Random policy pairs in a small world, compared with trying every request (`cargo test brute_force`, half of them resource policies) | 64,000 pairs, no missed request: 38,011 open something, 25,455 open nothing, 534 undecided |
+| The same evaluator against [iam-simulate](https://github.com/cloud-copilot/iam-simulate), an independent open source implementation | 23,721 requests, 23,639 agree with one of the two readings above. The other 82 come down to four differences in IP ranges of `/0`, IPv6 against IPv4 ranges, negated operators with an empty variable, and `ForAnyValue...IfExists` |
 | Every change AWS made to its managed policies in seven years | 3,807 pairs: 255 open nothing, 3,551 open something, 1 undecided. No crash, nothing unreadable |
 | 15 bugs planted on purpose | 14 caught by the tests. The other one changes only a message |
 
-Not done yet: a comparison with live AWS (`iam:SimulateCustomPolicy`, `CheckNoNewAccess`). `scripts/compare-with-aws.py` does the first one if you have an account and want to help. It only reads.
+Compared with AWS on 2026-12-29:
+
+| Check | Result |
+|---|---|
+| Single requests, IAM policy simulator (`iam:SimulateCustomPolicy`) | 535 random identity policy requests, all agree |
+| "Does this open something?", Access Analyzer (`CheckNoNewAccess`) | 64 pairs of identity policies, all agree. 30 pairs of resource policies: 26 agree, in 2 iam-mantis is undecided, and in 2 Access Analyzer reports access for a role that counts as an AWS service, which the [docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-principalisawsservice) rule out |
+
+The first round of this comparison found a mistake: iam-mantis counted private address ranges in `aws:SourceIp` as access. It is fixed. The policies are random and use S3 only, so this does not cover every service.
+
+`scripts/compare-with-aws.py` repeats the first check with your own account. It only reads, and it is free.
 
 To repeat the first check with more pairs: `IAM_MANTIS_FUZZ=4000 cargo test --release brute_force -- --nocapture`.
 

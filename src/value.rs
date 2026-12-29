@@ -85,6 +85,10 @@ pub fn cidr(s: &str) -> Option<(bool, u128, u128)> {
     Some((v6, n & !mask, n | mask))
 }
 
+/// Private IPv4 ranges (RFC 1918): first and last address
+pub const PRIVATE: [(u128, u128); 3] =
+    [(0x0A00_0000, 0x0AFF_FFFF), (0xAC10_0000, 0xAC1F_FFFF), (0xC0A8_0000, 0xC0A8_FFFF)];
+
 pub fn ip_text(v6: bool, n: u128) -> String {
     if v6 {
         std::net::Ipv6Addr::from(n).to_string()

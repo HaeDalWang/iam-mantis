@@ -68,7 +68,7 @@ Linux, macOS, Windows용 파일은 [릴리스 페이지](https://github.com/HaeD
 ## 믿기 전에 알아 둘 것
 
 - 정책끼리 비교합니다. 계정 전체를 보지 않습니다. "새 접근"이라도 다른 정책이나 SCP가 막고 있을 수 있습니다.
-- 전수 조사와 다른 오픈소스 판정기로 [검증](docs/ARCHITECTURE.md#how-we-know-it-is-right)했습니다. 실제 AWS와는 아직 대조하지 않았습니다.
+- 전수 조사, 다른 오픈소스 판정기, AWS 정책 시뮬레이터, Access Analyzer와 [대조](docs/ARCHITECTURE.md#how-we-know-it-is-right)했습니다. AWS 대조는 무작위 S3 정책으로만 했으므로 다른 서비스는 덜 검증됐습니다.
 - 역할을 넘겨받아 관리자가 되는 식의 여러 단계 공격은 따라가지 않습니다.
 - `NotPrincipal`, CloudFormation, CDK는 지원하지 않습니다.
 

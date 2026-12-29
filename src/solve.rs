@@ -923,6 +923,23 @@ impl Search<'_> {
             return Some(Value::Absent);
         }
         if fixed == Some(None) || (fixed.is_none() && !self.can_be_present(key)) {
+            // The docs do not say what these keys hold when a service calls. Certainly not an account
+            // that a policy names, but "present" or a wildcard in its place might be true.
+            let vague = |c: &Cond, holds: bool| {
+                let named = |v: &String| {
+                    let account = v.split(':').nth(4).unwrap_or(v);
+                    !account.contains(['*', '?'])
+                };
+                c.op.kind == Kind::Null || holds == c.op.negated || !c.values.iter().all(named)
+            };
+            if self.caller == Caller::Service
+                && ["aws:principalarn", "aws:principalaccount", "aws:principaltype"].contains(&key)
+                && conds.iter().all(|(c, w)| vague(c, *w))
+            {
+                self.gave_up.get_or_insert(format!(
+                    "opens if AWS services send {key}, which the AWS docs do not say"
+                ));
+            }
             return None;
         }
         // The key is present: split into needs for every value and needs for at least one value
@@ -1047,15 +1064,21 @@ impl Search<'_> {
                     (c.values.iter().filter_map(|v| value::cidr(v)).collect::<Vec<_>>(), *hit)
                 })
                 .collect();
+            // aws:SourceIp is a public address. Requests through a VPC endpoint do not have the key, and
+            // Access Analyzer does not count a private range as access either.
+            let public = key == "aws:sourceip";
+            let private = |n: u128| value::PRIVATE.iter().any(|(lo, hi)| *lo <= n && n <= *hi);
             let mut points = vec![(false, 0xCB00_710A), (false, 0x0A00_0005)];
             for (v6, lo, hi) in nets.iter().flat_map(|n| &n.0) {
                 let max = if *v6 { u128::MAX } else { u32::MAX as u128 };
                 points.push((*v6, *lo));
                 points.extend((*hi < max).then(|| (*v6, hi + 1)));
             }
+            points.extend(value::PRIVATE.iter().map(|(_, hi)| (false, hi + 1)));
             points.extend([(false, 0), (true, 0)]);
             return points
                 .into_iter()
+                .filter(|(v6, n)| *v6 || !public || !private(*n))
                 .find(|(v6, n)| {
                     nets.iter().all(|(ns, hit)| {
                         ns.iter().any(|(s, lo, hi)| s == v6 && lo <= n && n <= hi) == *hit

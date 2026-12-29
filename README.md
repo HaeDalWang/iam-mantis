@@ -124,7 +124,7 @@ iam-mantis plan plan.json --format markdown          # or json
 Read these before you let it guard something.
 
 - It compares policies, not accounts. "New access" means these policies allow it. Another policy, an SCP or a missing permission on the other side may still block it.
-- It has been checked against brute force and against another open source evaluator ([numbers](docs/ARCHITECTURE.md#how-we-know-it-is-right)). It has **not** been compared with live AWS yet.
+- It has been checked against brute force, another open source evaluator, the IAM policy simulator and Access Analyzer ([numbers](docs/ARCHITECTURE.md#how-we-know-it-is-right)). The comparison with AWS used random S3 policies, so other services are less tested.
 - In a Terraform plan, a `dynamic` block whose content is completely unknown leaves no trace in the JSON, so it cannot be listed. Everything else that is unknown is.
 - It does not follow chains such as "can pass a role, so can become admin". `--forbid escalation` flags the first step.
 - `NotPrincipal`, CloudFormation and CDK are not supported.
