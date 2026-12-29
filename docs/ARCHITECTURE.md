@@ -73,7 +73,7 @@ Every example is checked by `eval.rs`, which shares no logic with the solver. If
 | Random policy pairs in a small world, compared with trying every request (`cargo test brute_force`, half of them resource policies) | 64,000 pairs, no missed request: 38,035 open something, 25,568 open nothing, 397 undecided |
 | The same evaluator against [iam-simulate](https://github.com/cloud-copilot/iam-simulate), an independent open source implementation | 23,721 requests, 23,617 agree. The other 104 come down to four differences in IP ranges of `/0`, IPv6 against IPv4 ranges, negated operators with an empty variable, and `ForAnyValue...IfExists` |
 | Every change AWS made to its managed policies in seven years | 3,807 pairs: 255 open nothing, 3,551 open something, 1 undecided. No crash, nothing unreadable |
-| 17 bugs planted on purpose | 16 caught by the tests. The other one changes only a message |
+| 15 bugs planted on purpose | 14 caught by the tests. The other one changes only a message |
 
 Not done yet: a comparison with live AWS (`iam:SimulateCustomPolicy`, `CheckNoNewAccess`). `scripts/compare-with-aws.py` does the first one if you have an account and want to help. It only reads.
 
