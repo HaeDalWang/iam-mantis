@@ -27,4 +27,4 @@ Ordered by how much each item would change whether you can rely on the answer. N
 
 [Semantic versioning](https://semver.org). Before 1.0, a minor version may change output and options. These count as breaking: exit codes, the JSON format (`"format": 1`), option names, and what the built-in rules cover. A new catalog alone is a patch release.
 
-To release: update the version in `Cargo.toml` and `action.yml` and the changelog, merge, push a tag `v0.1.0`. The workflow builds everything and leaves a draft release. Check it, then publish.
+To release: update the version in `Cargo.toml`, `action.yml`, the README and the changelog, merge, push a tag `v0.1.0`. The workflow builds everything and leaves a draft release. Check it, then publish.

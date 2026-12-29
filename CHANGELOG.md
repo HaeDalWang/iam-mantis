@@ -2,6 +2,11 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.1] - 2026-12-29
+
+### Fixed
+- GitHub could not load the action of 0.1.0: `action.yml` was not valid YAML. The command line tool is unchanged.
+
 ## [0.1.0] - 2026-12-29
 
 First public version.

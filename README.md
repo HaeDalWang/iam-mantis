@@ -64,7 +64,7 @@ steps:
   - uses: actions/checkout@v7
   # ... terraform plan -out tfplan
   - run: terraform show -json tfplan > plan.json
-  - uses: HaeDalWang/iam-mantis@v0.1.0
+  - uses: HaeDalWang/iam-mantis@v0.1.1
     with:
       plan: plan.json
       forbid: |
