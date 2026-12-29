@@ -379,16 +379,18 @@ fn resource_policies_match_brute_force() {
 }
 
 /// Writes cases for other evaluators: IAM_MANTIS_CASES=<file> cargo test --release dump_cases -- --ignored
+/// Add IAM_MANTIS_RESOURCE=1 for resource policies.
 #[test]
 #[ignore]
 fn dump_cases() {
+    let resource_based = std::env::var_os("IAM_MANTIS_RESOURCE").is_some();
     let path = std::env::var("IAM_MANTIS_CASES").expect("set IAM_MANTIS_CASES to a file path");
     let mut r = Rng(0xDEAD_BEEF_1234_5678);
     let mut out = String::new();
     for _ in 0..3000 {
-        let p = policy(&mut r, false);
+        let p = policy(&mut r, resource_based);
         let text = p.to_string();
-        let world = World::new(&text, false);
+        let world = World::new(&text, resource_based);
         let layers: Layers = vec![vec![parse("p", &text).unwrap()]];
         for _ in 0..4 {
             let mut req = world.get(r.below(world.len()));
@@ -399,7 +401,7 @@ fn dump_cases() {
                 Verdict::Denied(_) => "ExplicitlyDenied",
                 Verdict::Silent => "ImplicitlyDenied",
             };
-            out += &json!({"policy": p, "resource": req.resource, "ctx": req.ctx, "want": v})
+            out += &json!({"policy": p, "resource": req.resource, "who": req.principal, "ctx": req.ctx, "want": v})
                 .to_string()
                 .replace('\u{E000}', "u");
             out.push('\n');
