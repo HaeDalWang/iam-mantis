@@ -327,6 +327,8 @@ fn real_main() -> Res<u8> {
         }
         _ => return Err(format!("unknown command {}; see iam-mantis --help", pos[0])),
     }
+    // worst first
+    out.items.sort_by_key(Item::rank);
     if opt.rules.iter().any(|r| matches!(r, Rule::BuiltIn("data-read"))) {
         let blind = |a: &&catalog::Action| a.props & (UNCLASSIFIED | WRITE | LIST) == UNCLASSIFIED;
         let n = catalog.actions.iter().filter(blind).count();

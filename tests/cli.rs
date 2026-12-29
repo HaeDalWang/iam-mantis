@@ -382,3 +382,232 @@ fn plan_lists_unknown_documents_and_public_grants() {
     );
     assert!(o.code == 0 && o.text.contains("1 other resource change did not"), "{}", o.text);
 }
+
+const GITHUB: &str = r#""Principal":{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity""#;
+
+fn github(sub: &str) -> String {
+    format!(
+        r#"{{"Effect":"Allow",{GITHUB},"Condition":{{"StringLike":{{"token.actions.githubusercontent.com:sub":"{sub}"}}}}}}"#
+    )
+}
+
+fn diff_forbid(name: &str, old: &str, new: &str, rule: &str) -> Out {
+    let d = dir(name);
+    let (a, b) = (d.join("old.json"), d.join("new.json"));
+    std::fs::write(&a, policy(old)).unwrap();
+    std::fs::write(&b, policy(new)).unwrap();
+    run(&["diff", a.to_str().unwrap(), b.to_str().unwrap(), "--forbid", rule])
+}
+
+#[test]
+fn trust_policy_open_to_every_github_repository() {
+    let mine = github("repo:acme/app:*");
+    let o = diff_forbid("gh-all", &mine, &github("repo:*"), "public");
+    assert!(o.code == 1 && o.text.contains("repo:someone-else/"), "{}", o.text);
+    let none = format!(r#"{{"Effect":"Allow",{GITHUB}}}"#);
+    let o = diff_forbid("gh-none", &mine, &none, "public");
+    assert!(o.code == 1 && o.text.contains("any-github-repository"), "{}", o.text);
+    // wider, but still within the organization: new access, not public
+    let o = diff_forbid("gh-org", &mine, &github("repo:acme/*"), "public");
+    assert!(o.code == 0 && o.text.contains("New access"), "{}", o.text);
+}
+
+#[test]
+fn bucket_policy_open_to_strangers() {
+    let get = |who: &str, cond: &str| {
+        format!(
+            r#"{{"Effect":"Allow","Principal":{who},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"{cond}}}"#
+        )
+    };
+    let one = get(r#"{"AWS":"123456789012"}"#, "");
+    let public = get("\"*\"", "");
+    let o = diff_forbid("b-public", &one, &public, "public");
+    assert!(o.code == 1 && o.text.contains("anyone, without signing in"), "{}", o.text);
+    for cond in [
+        r#"{"StringEquals":{"aws:PrincipalOrgID":"o-mine"}}"#,
+        r#"{"StringEquals":{"aws:SourceVpc":"vpc-1"}}"#,
+        r#"{"StringEquals":{"aws:PrincipalAccount":"210987654321"}}"#,
+        r#"{"ArnLike":{"aws:PrincipalArn":"arn:aws:iam::210987654321:role/*"}}"#,
+        r#"{"IpAddress":{"aws:SourceIp":"198.51.100.0/24"}}"#,
+        r#"{"ForAnyValue:StringLike":{"aws:PrincipalOrgPaths":"o-mine/*"}}"#,
+        r#"{"StringEquals":{"aws:SourceAccount":"210987654321"}}"#,
+    ] {
+        let limited = get("\"*\"", &format!(r#","Condition":{cond}"#));
+        let o = diff_forbid("b-limited", &one, &limited, "public");
+        assert_eq!(o.code, 0, "{cond}\n{}", o.text);
+        assert!(o.text.contains("New access"), "{cond}\n{}", o.text);
+    }
+}
+
+#[test]
+fn principal_and_its_keys_agree() {
+    let who = |p: &str, cond: &str| {
+        format!(
+            r#"{{"Effect":"Allow","Principal":{{"AWS":"{p}"}},"Action":"sts:AssumeRole"{cond}}}"#
+        )
+    };
+    let account = who("arn:aws:iam::210987654321:root", "");
+    // the same thing in other words
+    let same = who("*", r#","Condition":{"StringEquals":{"aws:PrincipalAccount":"210987654321"}}"#);
+    assert_eq!(diff("p-same", &account, &same).code, 0);
+    assert_eq!(diff("p-same2", &same, &account).code, 0);
+    let one = who("arn:aws:iam::210987654321:role/a", "");
+    assert_eq!(diff("p-less", &account, &one).code, 0);
+    let o = diff("p-more", &one, &account);
+    assert!(o.code == 1 && o.text.contains("210987654321:role/any"), "{}", o.text);
+    // a role session is not told apart from its role: say so instead of guessing
+    let session = who("arn:aws:sts::210987654321:assumed-role/a/s", "");
+    let role = who(
+        "*",
+        r#","Condition":{"ArnLike":{"aws:PrincipalArn":"arn:aws:iam::210987654321:role/a"}}"#,
+    );
+    assert_ne!(diff("p-session", &role, &session).code, 0);
+}
+
+#[test]
+fn identity_and_resource_policies_do_not_mix() {
+    let bucket = r#"{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}"#;
+    let o = diff("mix", DENY, bucket);
+    assert!(o.code == 2 && o.text.contains("separately"), "{}", o.text);
+}
+
+#[test]
+fn built_in_rules() {
+    let allow =
+        |a: &str, r: &str| format!(r#"{{"Effect":"Allow","Action":"{a}","Resource":"{r}"}}"#);
+    for (rule, action, resource, code) in [
+        ("secrets", "secretsmanager:Get*", "*", 1),
+        ("secrets", "secretsmanager:Describe*", "*", 0),
+        ("secrets", "ssm:GetParameters", "*", 1),
+        ("escalation", "iam:AttachRolePolicy", "*", 1),
+        ("escalation", "iam:PassRole", "*", 1),
+        ("escalation", "iam:PassRole", "arn:aws:iam::123456789012:role/app-*", 0),
+        ("escalation", "iam:GetRole", "*", 0),
+        ("data-read", "s3:GetObject", "*", 1),
+        ("data-read", "s3:PutObject", "*", 0),
+        ("public", "s3:*", "*", 0),
+    ] {
+        let o = diff_forbid("built-in", DENY, &format!("{DENY},{}", allow(action, resource)), rule);
+        assert_eq!(o.code, code, "{rule} {action} {resource}\n{}", o.text);
+    }
+}
+
+// examples/terraform/plan.json is a real plan, see make-plan.sh there.
+#[test]
+fn example_plan() {
+    let o = run(&["plan", "examples/terraform/plan.json"]);
+    assert_eq!(o.code, 1);
+    let section = |start: &str| {
+        let from = o.text.find(start).unwrap_or_else(|| panic!("{start} missing\n{}", o.text));
+        o.text[from..].split("\n\n").next().unwrap().to_string()
+    };
+    // renaming the resource is not a change for the role
+    assert!(section("aws_iam_role_policy.queue_worker").contains("No new access"), "{}", o.text);
+    assert!(!o.text.contains("aws_iam_role_policy_attachment.metrics"), "{}", o.text);
+    assert!(o.text.contains("attachment.audit: attaches arn:aws:iam::aws:policy/ReadOnlyAccess"));
+    assert!(o.text.contains("s3:DeleteObject"));
+
+    let o = run(&["plan", "examples/terraform/plan.json", "--forbid", "public"]);
+    assert!(o.code == 1 && o.text.contains("aws_iam_role.deploy"), "{}", o.text);
+    let o = run(&["plan", "examples/terraform/plan.json", "--forbid", "secrets"]);
+    assert_eq!(o.code, 2, "ReadOnlyAccess could not be read\n{}", o.text);
+}
+
+#[test]
+fn two_accounts_in_one_plan_stay_apart() {
+    let p = |stmt: &str| format!(r#"{{"role":"app","policy":"{}"}}"#, doc(stmt));
+    let allow = r#"{"Effect":"Allow","Action":"s3:*","Resource":"*"}"#;
+    let text = |second: &str| {
+        format!(
+            r#"{{"configuration":{{"provider_config":{{"aws":{{"name":"aws"}},"aws.prod":{{"name":"aws","alias":"prod"}}}},
+            "root_module":{{"resources":[
+              {{"type":"aws_iam_role_policy","name":"dev","provider_config_key":"aws"}},
+              {{"type":"aws_iam_role_policy","name":"prod","provider_config_key":"{second}"}}]}}}},
+            "resource_changes":[
+              {{"address":"aws_iam_role_policy.dev","type":"aws_iam_role_policy","name":"dev",
+                "change":{{"actions":["no-op"],"before":{0},"after":{0},"after_unknown":{{}}}}}},
+              {{"address":"aws_iam_role_policy.prod","type":"aws_iam_role_policy","name":"prod",
+                "change":{{"actions":["create"],"before":null,"after":{0},"after_unknown":{{}}}}}}]}}"#,
+            p(allow)
+        )
+    };
+    let file = dir("accounts").join("plan.json");
+    std::fs::write(&file, text("aws.prod")).unwrap();
+    assert_eq!(run(&["plan", file.to_str().unwrap()]).code, 1);
+    // one account: the role can do all of this already
+    std::fs::write(&file, text("aws")).unwrap();
+    assert_eq!(run(&["plan", file.to_str().unwrap()]).code, 0);
+}
+
+#[test]
+fn a_document_we_cannot_read_does_not_hide_the_others() {
+    let bad = doc(r#"{"Effect":"Allow","NotPrincipal":"*","Action":"s3:*","Resource":"*"}"#);
+    let good = doc(r#"{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}"#);
+    let file = dir("bad").join("plan.json");
+    let change = |addr: &str, kind: &str, p: &str| {
+        format!(
+            r#"{{"address":"{addr}","type":"{kind}","change":{{"actions":["create"],"before":null,"after":{{"policy":"{p}"}},"after_unknown":{{}}}}}}"#
+        )
+    };
+    let all =
+        [change("a.bad", "aws_sns_topic_policy", &bad), change("b.good", "aws_iam_policy", &good)];
+    std::fs::write(&file, format!(r#"{{"resource_changes":[{}]}}"#, all.join(","))).unwrap();
+    let o = run(&["plan", file.to_str().unwrap()]);
+    assert!(
+        o.code == 1 && o.text.contains("a.bad: cannot read") && o.text.contains("s3:GetObject")
+    );
+}
+
+#[test]
+fn output_cannot_be_spoofed_by_a_policy() {
+    // A Sid from a pull request ends up in a terminal and in a comment.
+    let new = r#"{"Sid":"x`](http://evil) \u001b[2J\n# Safe","Effect":"Allow","Action":"s3:GetObject","Resource":"*"}"#;
+    let d = dir("spoof");
+    let (a, b) = (d.join("old.json"), d.join("new.json"));
+    std::fs::write(&a, policy(DENY)).unwrap();
+    std::fs::write(&b, policy(&format!("{DENY},{new}"))).unwrap();
+    let args = ["diff", a.to_str().unwrap(), b.to_str().unwrap(), "--format"];
+    let text = run(&[&args[..], &["text"]].concat()).text;
+    assert!(!text.contains('\u{1b}') && !text.contains("\n# Safe"), "{text}");
+    let md = run(&[&args[..], &["markdown"]].concat()).text;
+    assert!(!md.contains("x`]") && !md.contains("\n# Safe"), "{md}");
+}
+
+#[test]
+fn json_output_and_standard_input() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_iam-mantis"))
+        .args(["plan", "-", "--format", "json"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let plan = std::fs::read("examples/terraform/plan.json").unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &plan).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["exit_code"], 1);
+    assert_eq!(o.status.code(), Some(1));
+    let all = v["results"].as_array().unwrap();
+    let deploy = all.iter().find(|r| r["addresses"][0] == "aws_iam_role.deploy").unwrap();
+    assert_eq!(deploy["findings"][0]["example"]["action"], "sts:AssumeRoleWithWebIdentity");
+    assert_eq!(v["not_checked"][0]["address"], "aws_iam_role_policy_attachment.audit");
+}
+
+#[test]
+fn mistakes_on_the_command_line_are_explained() {
+    for (args, want) in [
+        (&["check", "examples/terraform/plan.json"][..], "--forbid"),
+        (&["check", "Cargo.toml", "--forbid", "secret"], "not one of secrets"),
+        (&["diff", "a.json"], "wrong number"),
+        (&["dif", "a", "b"], "unknown command"),
+        (&["diff", "a", "b", "--json"], "unknown option --json"),
+        (&["diff", "no-such-file", "b"], "no-such-file"),
+        (&["plan", "examples/terraform/main.tf"], "not JSON"),
+        (&[], "Usage"),
+    ] {
+        let o = run(args);
+        assert!(o.code == 2 && o.text.contains(want), "{args:?}: {}", o.text);
+    }
+    assert_eq!(run(&["--version"]).code, 0);
+    assert!(run(&["check", "--help"]).text.contains("escalation"));
+}

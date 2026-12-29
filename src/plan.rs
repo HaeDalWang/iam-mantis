@@ -202,6 +202,12 @@ pub fn read(text: &str) -> Res<Plan> {
         .and_then(Value::as_array)
         .ok_or("no resource_changes: pass the output of `terraform show -json <plan file>`")?;
     let root = &v["configuration"]["root_module"];
+    let providers = v["configuration"]["provider_config"]
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+        .filter(|p| p["name"] == "aws")
+        .count();
     let mut resources = Vec::new();
     for r in list.iter().filter(|r| r["mode"] != "data") {
         let address = r["address"].as_str().unwrap_or_default().to_string();
@@ -237,8 +243,13 @@ pub fn read(text: &str) -> Res<Plan> {
                 plan.skipped.push((r.address.clone(), why));
             }
         };
-        // Two provider configurations can be two accounts that both have a role "app".
-        let provider = r.config["provider_config_key"].as_str().unwrap_or_default();
+        // Two provider configurations can be two accounts that both have a role "app". A deleted
+        // resource has no configuration left to tell which one it was, so it stays on its own.
+        let provider = match r.config["provider_config_key"].as_str() {
+            _ if providers < 2 => "",
+            Some(key) => key,
+            None => &r.address,
+        };
         let mut add = |what: String, docs: [Texts; 2], guardrail: bool| {
             let g = groups.entry(format!("{what}\n{provider}")).or_default();
             let [old, new] = docs;
@@ -261,7 +272,13 @@ pub fn read(text: &str) -> Res<Plan> {
                     format!("{kind} {n}{trust}")
                 }
                 (k, Some((t, n)), _) if k.starts_with("aws_iam_") => format!("{t} {n}"),
-                (_, Some((t, n)), _) => format!("{} {n}{region}", t.replace('_', " ")),
+                (_, Some((t, n)), _) => {
+                    let t = ["_name", "_url", "_arn", "_id"]
+                        .iter()
+                        .find_map(|x| t.strip_suffix(x))
+                        .unwrap_or(t);
+                    format!("{} {n}{region}", t.replace('_', " "))
+                }
                 _ => String::new(),
             }
         };

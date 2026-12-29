@@ -99,6 +99,7 @@ fn who(r: &mut Rng) -> Value {
         2 => json!({"AWS": [account]}),
         3 => json!({"AWS": format!("arn:aws:iam::{account}:root")}),
         4 | 5 => json!({"AWS": format!("arn:aws:iam::{account}:role/{}", r.pick(&["a", "b"]))}),
+        6 if r.below(4) == 0 => json!({"AWS": format!("arn:aws:iam::{account}:user/u")}),
         6 => json!({"Service": "x.amazonaws.com"}),
         _ => json!({"Federated": "f", "AWS": ACCOUNTS[0]}),
     }
@@ -195,8 +196,8 @@ impl World {
         };
         add(ANONYMOUS, &[("aws:principalaccount", "anonymous")]);
         for account in ACCOUNTS {
-            for role in ["a", "b", "c"] {
-                let arn = format!("arn:aws:iam::{account}:role/{role}");
+            for name in ["role/a", "role/b", "role/c", "user/u"] {
+                let arn = format!("arn:aws:iam::{account}:{name}");
                 let base = [
                     ("aws:principalaccount", account),
                     ("aws:principalarn", arn.as_str()),

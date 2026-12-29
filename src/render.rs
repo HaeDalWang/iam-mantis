@@ -37,6 +37,18 @@ pub struct Output {
 }
 
 impl Item {
+    /// Sort key: broken rules, then the most powerful new access
+    pub fn rank(&self) -> impl Ord + use<> {
+        let worst = |r: &Report| {
+            r.findings
+                .iter()
+                .filter(|f| f.tier <= Tier::Lifted)
+                .map(|f| severity(f.actions[0].1) + 1)
+                .max()
+        };
+        std::cmp::Reverse((self.broken.as_ref().and_then(worst), worst(&self.report)))
+    }
+
     fn code(&self) -> u8 {
         self.broken.as_ref().unwrap_or(&self.report).code()
     }

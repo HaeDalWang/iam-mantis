@@ -97,8 +97,9 @@ pub struct Problem<'a> {
     rule: Option<NullRule>,
     /// ARN partitions: `aws` and those the policies name
     partitions: &'a [String],
-    /// Does a statement name a role session as its principal?
-    names_sessions: bool,
+    /// Does a statement name an AWS principal that is not `arn:...:iam::<account>:...`,
+    /// such as a role session or a unique ID?
+    unusual_principals: bool,
     /// Strings found before. If one also fits new needs, no search is necessary.
     pool: RefCell<VecDeque<String>>,
 }
@@ -161,7 +162,7 @@ impl<'a> Problem<'a> {
             vars,
             rule,
             partitions,
-            names_sessions: false,
+            unusual_principals: false,
             pool: RefCell::default(),
         }
     }
@@ -170,8 +171,17 @@ impl<'a> Problem<'a> {
         if let Some(i) = self.index.get(&a) {
             return *i;
         }
-        self.names_sessions |= matches!(&a, Atom::Principal(p)
-            if p.iter().any(|p| matches!(p, Principal::Exact(e) if e.contains(":sts:"))));
+        if let Atom::Principal(list) = &a {
+            let usual = |p: &Principal| match p {
+                Principal::Exact(e) => e.strip_prefix("AWS:").is_none_or(|arn| {
+                    let f: Vec<&str> = arn.splitn(6, ':').collect();
+                    matches!(f[..], ["arn", _, "iam", "", id, _]
+                        if id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit()))
+                }),
+                _ => true,
+            };
+            self.unusual_principals |= !list.iter().all(usual);
+        }
         self.atoms.push(a.clone());
         self.index.insert(a, self.atoms.len() - 1);
         self.atoms.len() - 1
@@ -456,7 +466,9 @@ const OTHER_ACCOUNT: &str = "444455556666";
 
 impl Caller {
     /// Principal strings of this kind, most readable first; the last one covers all of them.
-    fn shapes(self, partitions: &[String]) -> Vec<Need> {
+    ///
+    /// A role session counts as its role, so sessions only appear when a policy names one (`unusual`).
+    fn shapes(self, partitions: &[String], unusual: bool) -> Vec<Need> {
         let any_after = |s: &str| {
             let mut p = lits(s);
             p.extend([Tok::One(Class::Any), Tok::Many(Class::Any)]);
@@ -465,11 +477,8 @@ impl Caller {
         let need = |pats| Need { pats, positive: true };
         let arns = |account: Pat, name: Pat| {
             let one = |p: &String| {
-                let mut out = lits(&format!("AWS:arn:{p}:iam::"));
-                out.extend(account.iter().cloned());
-                out.extend(lits(":role/"));
-                out.extend(name.iter().cloned());
-                out
+                let head = lits(&format!("AWS:arn:{p}:iam::"));
+                [head, account.clone(), lits(":"), name.clone()].concat()
             };
             need(partitions.iter().map(one).collect())
         };
@@ -477,13 +486,19 @@ impl Caller {
         match self {
             Caller::Identity => vec![],
             Caller::Anonymous => vec![need(vec![lits(ANONYMOUS)])],
-            Caller::Aws => vec![
-                arns(lits(OTHER_ACCOUNT), lits("any")),
-                arns(digits(), lits("any")),
-                arns(lits(OTHER_ACCOUNT), any_after("")),
-                arns(digits(), any_after("")),
-                need(vec![any_after("AWS:")]),
-            ],
+            Caller::Aws => {
+                let mut v = vec![
+                    arns(lits(OTHER_ACCOUNT), lits("role/any")),
+                    arns(digits(), lits("role/any")),
+                    arns(lits(OTHER_ACCOUNT), any_after("role/")),
+                    arns(digits(), any_after("role/")),
+                    arns(digits(), any_after("")),
+                ];
+                if unusual {
+                    v.push(need(vec![any_after("AWS:")]));
+                }
+                v
+            }
             Caller::Service => vec![
                 need(vec![lits("Service:any-service.amazonaws.com")]),
                 need(vec![any_after("Service:")]),
@@ -684,7 +699,7 @@ impl Search<'_> {
     /// Not for role sessions (`arn:aws:sts::1:assumed-role/r/s`), whose `aws:PrincipalArn` is the role.
     fn about_principal(&self, c: &Cond) -> bool {
         self.caller == Caller::Aws
-            && !self.p.names_sessions
+            && !self.p.unusual_principals
             && c.op.quant.is_none()
             && matches!(c.op.kind, Kind::Str { .. } | Kind::Arn)
             && LINKED.contains(&c.key.as_str())
@@ -755,7 +770,7 @@ impl Search<'_> {
 
     fn principal(&mut self, known: &BTreeMap<usize, bool>) -> Option<Value> {
         let needs = self.principal_needs(known);
-        for shape in self.caller.shapes(self.p.partitions) {
+        for shape in self.caller.shapes(self.p.partitions, self.p.unusual_principals) {
             let mut all = vec![shape];
             all.extend(needs.iter().cloned());
             if let Some(s) = self.string(&all) {
@@ -948,7 +963,7 @@ impl Search<'_> {
                 domain = Some(self.caller.values(key).iter().map(|s| lits(s)).collect());
             } else if key == "aws:principalarn" && self.caller == Caller::Aws {
                 // the same shapes as the principal itself, without "AWS:"
-                for mut shape in self.caller.shapes(self.p.partitions) {
+                for mut shape in self.caller.shapes(self.p.partitions, self.p.unusual_principals) {
                     shape.pats.iter_mut().for_each(|p| drop(p.drain(.."AWS:".len())));
                     let mut all = needs.clone();
                     all.push(shape);

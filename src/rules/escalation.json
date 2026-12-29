@@ -32,7 +32,11 @@
       "Sid": "use-any-role",
       "Effect": "Deny",
       "Action": ["iam:PassRole", "sts:AssumeRole"],
-      "Resource": "arn:*:iam::*:role/a-role-you-did-not-name"
+      "Resource": [
+        "arn:aws:iam::????????????:role/a-role-you-did-not-name",
+        "arn:aws-cn:iam::????????????:role/a-role-you-did-not-name",
+        "arn:aws-us-gov:iam::????????????:role/a-role-you-did-not-name"
+      ]
     }
   ]
 }
