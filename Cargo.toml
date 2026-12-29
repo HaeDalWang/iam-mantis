@@ -1,0 +1,12 @@
+[package]
+name = "iam-mantis"
+version = "0.1.0"
+edition = "2024"
+description = "IAM policy diff that proves what became possible, with a concrete request"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+lto = "thin"

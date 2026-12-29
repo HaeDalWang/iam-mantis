@@ -1,0 +1,47 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "anyone-on-the-internet",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:PrincipalType": "Anonymous" },
+        "StringEqualsIfExists": {
+          "aws:SourceVpc": "vpc-of-a-stranger",
+          "aws:SourceVpce": "vpce-of-a-stranger",
+          "s3:DataAccessPointAccount": "STRANGER"
+        },
+        "IpAddressIfExists": { "aws:SourceIp": "203.0.113.0/24" }
+      }
+    },
+    {
+      "Sid": "any-aws-account",
+      "Effect": "Deny",
+      "Principal": { "AWS": "STRANGER" },
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringEqualsIfExists": {
+          "aws:PrincipalOrgID": "o-stranger",
+          "aws:SourceVpc": "vpc-of-a-stranger",
+          "aws:SourceVpce": "vpce-of-a-stranger",
+          "s3:DataAccessPointAccount": "STRANGER"
+        },
+        "ForAllValues:StringLike": { "aws:PrincipalOrgPaths": "o-stranger/*" },
+        "IpAddressIfExists": { "aws:SourceIp": "203.0.113.0/24" }
+      }
+    },
+    {
+      "Sid": "any-github-repository",
+      "Effect": "Deny",
+      "Principal": { "Federated": "GITHUB" },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringLike": { "token.actions.githubusercontent.com:sub": "repo:someone-else/*" }
+      }
+    }
+  ]
+}

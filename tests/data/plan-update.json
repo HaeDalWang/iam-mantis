@@ -1,0 +1,45 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "aws_iam_policy.app",
+      "mode": "managed",
+      "type": "aws_iam_policy",
+      "name": "app",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::111122223333:policy/app",
+          "attachment_count": null,
+          "delay_after_policy_creation_in_ms": null,
+          "description": null,
+          "id": "arn:aws:iam::111122223333:policy/app",
+          "name": "app",
+          "name_prefix": null,
+          "path": "/",
+          "policy": "{\"Statement\":[{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:s3:::app-data/*\"}],\"Version\":\"2012-10-17\"}",
+          "policy_id": null,
+          "tags": {},
+          "tags_all": {}
+        },
+        "after": {
+          "arn": "arn:aws:iam::111122223333:policy/app",
+          "attachment_count": null,
+          "delay_after_policy_creation_in_ms": null,
+          "description": null,
+          "id": "arn:aws:iam::111122223333:policy/app",
+          "name": "app",
+          "name_prefix": null,
+          "path": "/",
+          "policy": "{\"Statement\":[{\"Action\":[\"s3:GetObject\",\"s3:*Object\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:s3:::app-data/*\"}],\"Version\":\"2012-10-17\"}",
+          "policy_id": null,
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {}
+      }
+    }
+  ]
+}
